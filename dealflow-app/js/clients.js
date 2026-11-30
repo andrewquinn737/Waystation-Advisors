@@ -1,8 +1,10 @@
-import { loadTeamScopeAccounts, groupsByTeam, teamIdsOf } from "./teamScope.js";
+import { mountClientCalls } from "./clientCalls.js";
+import { loadTeamScopeAccounts, groupsByTeam, teamIdsOf, withoutAi } from "./teamScope.js";
 import { supabase } from "./supabaseClient.js";
 import { requireSession, showError } from "./auth.js";
 import {
   escapeHtml,
+  stateToCode,
   lookingForLabel,
   defaultClient,
   buildEditableSections,
@@ -21,7 +23,7 @@ import { cacheGet, cacheSet, isNetworkError, showOfflineNotice, hideOfflineNotic
 import { timeOptionsHTML, timezoneOptionsHTML, defaultTimezone, zonedTimeToUtcIso, dateStrInZone, nearestCuratedZone } from "./eventTime.js";
 import { skeletonListHtml } from "./placeholders.js";
 import { wireAdvancedSettingsPopup } from "./advancedSettings.js";
-import { showNotice } from "./notice.js";
+import { showNotice, showToast } from "./notice.js";
 
 const session = await requireSession();
 if (!session) throw new Error("redirecting to login");
@@ -553,7 +555,7 @@ function clientDisplayName(c) {
   return c.full_name || "—";
 }
 function clientLocation(c) {
-  return [c.city, c.state].filter(Boolean).join(", ") || "—";
+  return [c.city, stateToCode(c.state)].filter(Boolean).join(", ") || "—";
 }
 function clientSecondary(c) {
   return c.company_name || "—";
@@ -573,6 +575,11 @@ function clientCompanyAndLocation(c) {
 // Person responsible) — see skeletonListHtml in js/placeholders.js.
 const CLIENTS_SKELETON_COLUMN_WIDTHS = ["55%", "60%", "45%", "40%"];
 
+function showClientsLoadFailed() {
+  els.tableWrap.innerHTML = `<div class="empty-state" role="alert"><p>Couldn't load your clients. Nothing is lost.</p><button type="button" class="btn secondary" id="clientsRetryBtn">Retry</button></div>`;
+  document.getElementById("clientsRetryBtn")?.addEventListener("click", loadClients);
+}
+
 async function loadClients() {
   // Shown the instant a fetch starts (see placeholders.js) rather than
   // leaving the previous side's now-stale rows up, or a blank area, while
@@ -590,9 +597,9 @@ async function loadClients() {
     // error message, since falling back to stale data would hide an actual
     // bug (bad RLS, bad query, etc). Only a network-shaped failure (see
     // js/offlineCache.js) falls back to the last successfully loaded list.
-    if (!isNetworkError(error)) return showError(els.errorBox, error);
+    if (!isNetworkError(error)) return showClientsLoadFailed();
     const cached = cacheGet(cacheKey);
-    if (!cached) return showOfflineNotice(false);
+    if (!cached) { showClientsLoadFailed(); return hideOfflineNotice(); }
     clients = cached;
     showOfflineNotice(true);
     await loadClientProgressStages();
@@ -698,8 +705,10 @@ function clientSearchMatches(c, q) {
 
 function renderTable() {
   const q = els.search.value.trim().toLowerCase();
-  const visibleAccountIds = getVisibleAccountIds();
-  const visibleBuyerIds = getVisibleAccountIds(BUYERS_VISIBLE_KEY);
+  // Only admins and team leads have these filter buttons; a filter saved in this browser by another login must not hide an intern's rows.
+  const canFilter = isAdmin || isTeamLead;
+  const visibleAccountIds = canFilter ? getVisibleAccountIds() : null;
+  const visibleBuyerIds = canFilter ? getVisibleAccountIds(BUYERS_VISIBLE_KEY) : null;
   const rows = clients.filter(
     (c) =>
       (!q || clientSearchMatches(c, q)) &&
@@ -724,10 +733,16 @@ function renderTable() {
       // any choice — same as the feature's own description.
       (!visibleBuyerIds || getClientSide() !== "seller" || (c.intended_buyer_id && visibleBuyerIds.has(c.intended_buyer_id)))
   );
-  els.countBadge.textContent = `${rows.length} client${rows.length === 1 ? "" : "s"}`;
+  // Header line says what is in view: how many of which side, and (admin / team lead) whose accounts.
+  const sideWord = { seller: "seller", buyer: "buyer", broker: "broker" }[getClientSide()] || "client";
+  const acctWord = !(isAdmin || isTeamLead) ? "" : !visibleAccountIds ? "all accounts" : visibleAccountIds.size === 1 && visibleAccountIds.has(profile.id) ? "my account" : `${visibleAccountIds.size} account${visibleAccountIds.size === 1 ? "" : "s"}`;
+  const newLabel = els.menuAddNewBtn.querySelector(".menu-item-label");
+  if (newLabel) newLabel.textContent = `New ${sideWord}`;
+  els.countBadge.textContent = `${rows.length} ${sideWord}${rows.length === 1 ? "" : "s"}${acctWord ? ` \u00b7 ${acctWord}` : ""}`;
 
   if (rows.length === 0) {
-    els.tableWrap.innerHTML = `<div class="empty-state">No clients yet — tap + to add one.</div>`;
+    const hint = q ? `No ${sideWord}s match "${escapeHtml(els.search.value.trim())}".` : `No ${sideWord}s to show${acctWord && visibleAccountIds ? ". If you expected some, check Accounts visible in the gear menu." : " yet."}`;
+    els.tableWrap.innerHTML = `<div class="empty-state">${hint}</div>`;
     return;
   }
 
@@ -740,7 +755,7 @@ function renderTable() {
         ${rows
           .map(
             (c) => `
-          <tr class="clickable-row" data-id="${c.id}" style="background:${clientStatusInfo(c.pipeline_status).bg};">
+          <tr class="clickable-row" tabindex="0" data-id="${c.id}" style="background:${clientStatusInfo(c.pipeline_status).bg};">
             <td data-label="Name">${escapeHtml(clientDisplayName(c))}</td>
             <td class="muted" data-label="Company">${escapeHtml(clientSecondary(c))}</td>
             <td class="muted" data-label="Location">${escapeHtml(clientLocation(c))}</td>
@@ -758,7 +773,7 @@ function renderTable() {
       ${rows
         .map(
           (c) => `
-        <div class="mobile-card clickable-row" data-id="${c.id}" style="background:${clientStatusInfo(c.pipeline_status).bg}; border-color:${clientStatusInfo(c.pipeline_status).border};">
+        <div class="mobile-card clickable-row" tabindex="0" role="button" aria-label="Open ${escapeHtml(c.name || c.company_name || "client")}" data-id="${c.id}" style="background:${clientStatusInfo(c.pipeline_status).bg}; border-color:${clientStatusInfo(c.pipeline_status).border};">
           <div class="mc-main">
             <div class="mc-name">${escapeHtml(clientDisplayName(c))}</div>
             <div class="mc-sub">${escapeHtml(clientCompanyAndLocation(c))}</div>
@@ -772,6 +787,10 @@ function renderTable() {
 
   els.tableWrap.querySelectorAll("[data-id]").forEach((row) => {
     row.addEventListener("click", () => openDetailModal(clients.find((c) => c.id === row.dataset.id)));
+    // rows are keyboard-reachable: Enter or Space opens the client (only when the row itself has focus, not a button inside it)
+    row.addEventListener("keydown", (e) => {
+      if ((e.key === "Enter" || e.key === " ") && e.target === row) { e.preventDefault(); openDetailModal(clients.find((c) => c.id === row.dataset.id)); }
+    });
   });
   stopContactActionPropagation(els.tableWrap);
   wireQuickSendButtons(els.tableWrap);
@@ -837,11 +856,16 @@ function positionCategoriesSubmenu() {
   const rect = els.menuCategoriesBtn.getBoundingClientRect();
   const submenuWidth = els.categoriesSubmenu.offsetWidth || 190;
   let left = rect.right + 8;
+  let top = rect.top;
+  els.categoriesSubmenu.style.minWidth = "";
   if (left + submenuWidth > window.innerWidth) {
     left = rect.left - submenuWidth - 8;
+    // No room on either side (a phone-width menu): drop it just under the button instead of covering the labels
+    // anchored: same left edge and width as the Categories row, so it reads as opening from that item
+    if (left < 8) { left = rect.left; top = rect.bottom + 4; els.categoriesSubmenu.style.minWidth = `${Math.min(rect.width, window.innerWidth - 16)}px`; }
   }
   els.categoriesSubmenu.style.left = `${Math.max(8, left)}px`;
-  els.categoriesSubmenu.style.top = `${rect.top}px`;
+  els.categoriesSubmenu.style.top = `${top}px`;
 }
 
 els.menuCategoriesBtn.addEventListener("click", (e) => {
@@ -944,7 +968,7 @@ if (isAdmin || isTeamLead) {
       // clients in the first place, filter or no filter.
       if (isAdmin) {
         const { data, error } = await supabase.from("profiles").select("id, full_name, role, team_id").order("full_name", { ascending: true });
-        return error ? [] : data || [];
+        return error ? [] : withoutAi(data);
       }
       return loadTeamScopeAccounts(profile);
     },
@@ -956,7 +980,7 @@ if (isAdmin || isTeamLead) {
     getTeams: groupsByTeam(profile, isAdmin)
       ? async () => {
           const { data, error } = await supabase.from("teams").select("id, name").order("sort_order", { ascending: true });
-          return error ? [] : data || [];
+          return error ? [] : withoutAi(data);
         }
       : undefined,
     onChange: renderTable,
@@ -1007,7 +1031,7 @@ if (isAdmin || isTeamLead) {
       const buyerIds = [...new Set(clients.map((c) => c.intended_buyer_id).filter(Boolean))];
       if (!buyerIds.length) return [];
       const { data, error } = await supabase.from("clients").select("id, full_name").in("id", buyerIds).order("full_name", { ascending: true });
-      return error ? [] : data || [];
+      return error ? [] : withoutAi(data);
     },
     onChange: renderTable,
     escapeHtml,
@@ -1304,7 +1328,7 @@ function timelineEventDateStr(e) {
   // The auto-inserted "Client created" row is the exception: its event_date is
   // the exact moment the client was created (see create_client_created_event),
   // so it always shows that real time instead of "No set time".
-  if (!e.details?.time && e.event_type !== "created") return `${dateStr}, No set time`;
+  if (!e.details?.time && e.event_type !== "created") return e.details?.time_pending ? `${dateStr}, time to be set` : `${dateStr}, No set time`;
   const timeStr = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
   return `${dateStr}, ${timeStr}`;
 }
@@ -1389,7 +1413,7 @@ function eventCategory(e) {
 // and the resulting triangle/report box on the Timeline (see
 // wireTimelineTab's confirm-button handler and buildTimelineHTML below).
 function eventIsMeeting(e) {
-  return eventCategory(e) !== "contract_advancement";
+  return eventCategory(e) !== "contract_advancement" && e.event_type !== "task" && eventCategory(e) !== "task";
 }
 
 function buildTimelineHTML(events) {
@@ -1425,7 +1449,7 @@ function buildTimelineHTML(events) {
         const editBtn = `<button type="button" class="timeline-edit-btn" data-event-id="${e.id}" title="Edit event">&#9998;</button>`;
         const confirmBtn = future
           ? ""
-          : `<button type="button" class="timeline-confirm-btn ${e.confirmed ? "confirmed" : ""}" data-event-id="${e.id}" data-confirmed="${e.confirmed ? "1" : "0"}" title="${e.confirmed ? "Mark as not happened" : "Mark as happened"}">${e.confirmed ? CHECK_SVG : ""}</button>`;
+          : `${!e.confirmed ? `<span class="tl-confirm-label">Did it happen?</span>` : ""}<button type="button" class="timeline-confirm-btn ${e.confirmed ? "confirmed" : ""}" data-event-id="${e.id}" data-confirmed="${e.confirmed ? "1" : "0"}" title="${e.confirmed ? "Mark as not happened" : "Mark as happened"}" aria-label="${e.confirmed ? "Mark as not happened" : "Mark as happened"}">${e.confirmed ? CHECK_SVG : ""}</button>`;
         actionsHTML = `<div class="timeline-box-actions">${editBtn}${confirmBtn}</div>`;
 
         // Triangle toggle + connected report box — only exist at all once the
@@ -1433,7 +1457,7 @@ function buildTimelineHTML(events) {
         // Both start collapsed/hidden on every fresh render (see
         // wireTimelineTab, which handles the expand/collapse purely in the
         // DOM afterward, no re-render needed).
-        if (e.confirmed && eventIsMeeting(e)) {
+        if (e.confirmed && eventIsMeeting(e) && (e.details?.report || e.event_type !== "intro_call")) {
           triangleHTML = `<button type="button" class="timeline-triangle-btn" data-event-id="${e.id}" title="Show report">${TRIANGLE_SVG}</button>`;
           reportBoxHTML = `<div class="timeline-report-box hidden" data-report-for="${e.id}">${escapeHtml(e.details?.report || "(No report written)")}</div>`;
         }
@@ -1457,7 +1481,9 @@ function buildTimelineHTML(events) {
     })
     .join("");
 
-  const listHTML = sorted.length ? `<div class="timeline-list">${itemsHTML}</div>` : `<div class="empty-state">No events yet.</div>`;
+  const listHTML = eventsLoadError
+    ? `<div class="empty-state" role="alert"><p>Couldn't load the timeline. Nothing is lost.</p><button type="button" class="btn secondary" id="timelineRetryBtn">Retry</button></div>`
+    : sorted.length ? `<div class="timeline-list">${itemsHTML}</div>` : `<div class="empty-state">No events yet.</div>`;
 
   return `
     ${listHTML}
@@ -1474,6 +1500,8 @@ function wireTimelineTab() {
   const addBtn = document.getElementById("timelineAddBtn");
   const addMenu = document.getElementById("timelineAddMenu");
   if (!addBtn) return;
+  addBtn.setAttribute("aria-label", "Add event");
+  document.getElementById("timelineRetryBtn")?.addEventListener("click", async () => { await loadClientEvents(); renderModalBody(); });
 
   // Closing on an outside click used to be wired with a single one-time
   // document listener registered whenever this function ran (i.e. once per
@@ -1792,16 +1820,19 @@ function wireTransferOwnershipClick() {
   const input = document.getElementById("f_intern_name");
   if (!input) return;
   input.addEventListener("click", () => openTransferOwnershipPicker());
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openTransferOwnershipPicker(); } });
 }
 
 async function openTransferOwnershipPicker() {
   const { data, error: loadError } = await supabase
     .from("profiles")
-    .select("id, full_name")
+    .select("id, full_name, role, team_id")
     .in("role", ["team_lead", "admin"])
     .neq("id", currentClient.created_by)
     .order("full_name", { ascending: true });
-  const options = loadError ? [] : data || [];
+  // same rule as transfer_client_ownership(): an admin, or a team lead on your own team (an admin can hand it to anyone)
+  const myTeams = new Set(teamIdsOf(profile));
+  const options = loadError ? [] : (data || []).filter((p) => isAdmin || p.role === "admin" || (p.team_id && myTeams.has(p.team_id)));
 
   const modal = els.transferOwnershipModal;
   const searchInput = els.transferOwnershipSearchInput;
@@ -1890,6 +1921,7 @@ function wireIntendedBuyerClick() {
   const input = document.getElementById("f_intended_buyer_display");
   if (!input) return; // not rendered at all for buyer clients
   input.addEventListener("click", () => openIntendedBuyerPicker());
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openIntendedBuyerPicker(); } });
 }
 
 // Same team-scoped-owned + confirmed-Contract-signed pool as
@@ -2004,7 +2036,7 @@ function buildReferralsHTML(referrals) {
       </button>`;
         })
         .join("")
-    : `<div class="empty-state">No buyers attached to this broker yet — tap + to add one.</div>`;
+    : `<div class="empty-state">No buyers attached to this broker yet.</div>`;
   return `
     <div class="referral-list">${boxes}</div>
     <button type="button" class="referral-add-btn" id="referralAddBtn" title="Add buyer">+</button>
@@ -2123,8 +2155,11 @@ async function loadClientEvents() {
     return;
   }
   const { data, error } = await supabase.from("client_events").select("*").eq("client_id", currentClient.id).order("event_date", { ascending: true });
+  // a failed load is an error to show (with Retry), never an empty timeline
+  eventsLoadError = error || null;
   currentClientEvents = error ? [] : data || [];
 }
+let eventsLoadError = null;
 
 async function logClientEvent(eventType, eventDate, details = null, category = null) {
   const payload = { client_id: currentClient.id, event_type: eventType, created_by: profile.id };
@@ -2304,7 +2339,7 @@ function openEditEventModal(eventId) {
   // stored yet) rather than the editor's own device zone — so reopening an
   // event for editing shows the date/time the creator actually picked even
   // when the editor is in a different timezone.
-  const existingTz = e.details?.timezone || defaultTimezone();
+  const existingTz = (() => { const z = e.details?.timezone; try { if (z) { new Intl.DateTimeFormat("en-US", { timeZone: z }); return z; } } catch { /* not a real zone */ } return defaultTimezone(); })();
   dateInput.value = dateStrInZone(e.event_date, existingTz);
   timeSelect.innerHTML = timeOptionsHTML();
   timeSelect.value = e.details?.time || "";
@@ -2367,32 +2402,81 @@ function openEditEventModal(eventId) {
 // (Dials instead passes `prefill`, since its client doesn't exist yet — see
 // handleScheduleIntroCallFromDial in js/dials.js). eventDate/time are
 // whatever was chosen in openEventDetailsModal.
+// Inline choice inside the intro-call popup. Resolves "move", "add", or null (cancel).
+function askMoveOrAddIntro(pending, newWhen) {
+  return new Promise((resolve) => {
+    const fmt = (d) => new Date(d).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    const box = document.createElement("div");
+    box.className = "intro-choice";
+    box.innerHTML = `<p class="help-text" style="font-size:14px;color:var(--text)">This client already has an intro call on <b>${escapeHtml(fmt(pending.event_date))}</b>. What should happen with ${escapeHtml(fmt(newWhen))}?</p>
+      <div class="form-actions"><button type="button" class="btn secondary" data-c="move">Move the ${escapeHtml(fmt(pending.event_date))} call to ${escapeHtml(fmt(newWhen))}</button><button type="button" class="btn secondary" data-c="add">Add a second intro call</button><button type="button" class="btn secondary" data-c="cancel">Cancel</button></div>`;
+    // Only the question is on screen while it is asked: the Calendly buttons and the footer Close are hidden, so there is one Cancel.
+    const others = [...els.introCallPopupBody.children].filter((x) => !x.classList.contains("hidden"));
+    others.forEach((x) => x.classList.add("hidden"));
+    els.introCallPopupClose?.classList.add("hidden");
+    els.introCallPopupBody.appendChild(box);
+    box.addEventListener("click", (e) => {
+      const c = e.target.closest("[data-c]")?.dataset.c;
+      if (!c) return;
+      box.remove();
+      others.forEach((x) => x.classList.remove("hidden"));
+      els.introCallPopupClose?.classList.remove("hidden");
+      resolve(c === "cancel" ? null : c);
+    });
+  });
+}
+
+// Books the intro call for an existing client at the chosen time (shared by the Calendly chooser and the direct path below).
+async function scheduleTimelineIntro(client, eventDate, time, timezone, info) {
+  // A pending intro call already exists: never overwrite it silently. Ask: move it to this time, or add a second one.
+  const { data: pend } = await supabase.from("client_events").select("id, event_date, created_at").eq("client_id", client.id)
+    .eq("event_type", "intro_call").eq("confirmed", false).limit(50);
+  // The one a "move" changes: the nearest upcoming pending call, else the latest created (same rule as set_intro_call_time).
+  const now = Date.now(), up = (pend || []).filter((x) => Date.parse(x.event_date) >= now).sort((x, y) => Date.parse(x.event_date) - Date.parse(y.event_date));
+  const target = up[0] || (pend || []).slice().sort((x, y) => Date.parse(y.created_at) - Date.parse(x.created_at))[0];
+  const when = eventDate || new Date().toISOString(), via = info?.skipped ? "manual" : "calendly_link";
+  const errEl = els.introCallPopupBody.querySelector("#introCallError");
+  // "move" = the same single entry point as Dials (updates the pending event); "add" = a second, separate intro call.
+  // The database writes the one-per-client "Intro calls" credit and notifies the team. The popup shows success only if this worked;
+  // after a failure the Move / Add choice comes back so nothing has to be reopened.
+  for (;;) {
+    let mode = "move";
+    if (target) {
+      els.introCallPopup.classList.remove("hidden"); // the question needs the popup even when the Calendly step was skipped
+      mode = await askMoveOrAddIntro(target, when);
+      if (!mode) { els.introCallPopup.classList.add("hidden"); return { cancelled: true }; }
+    }
+    const common = { p_client_id: client.id, p_event_date: when, p_time: time || null, p_timezone: time ? timezone : null, p_via: via, p_past_ok: true };
+    const { error: introErr } = await supabase.rpc(mode === "add" ? "add_intro_call" : "set_intro_call_time", mode === "add" ? common : { ...common, p_dial_id: null });
+    if (!introErr) break;
+    if (!target) return { error: introErr };
+    if (errEl) { errEl.textContent = introErr.message || String(introErr); errEl.classList.remove("hidden"); }
+  }
+  errEl?.classList.add("hidden");
+  await loadClientEvents();
+  renderModalBody();
+  setTimeout(() => els.introCallPopup.classList.add("hidden"), 1500); // success text shows first (see wireIntroCallForm)
+}
+
 function openTimelineIntroCall(eventDate, time, timezone) {
+  // The date and time were just entered: do not ask for them again in a Calendly step. Without a time, the chooser still opens.
+  if (time) {
+    els.introCallPopupBody.innerHTML = "";
+    scheduleTimelineIntro(currentClient, eventDate, time, timezone, { skipped: true }).then((r) => {
+      if (r?.error) showError(document.getElementById("clientModalError"), r.error);
+      showToast(r?.cancelled ? "No intro call was added." : r?.error ? "The intro call was not saved." : "Intro call added.");
+    });
+    return;
+  }
   els.introCallPopupBody.innerHTML = buildIntroCallFormHTML({ allowSkip: true });
   els.introCallPopup.classList.remove("hidden");
   wireIntroCallForm(els.introCallPopupBody, {
     client: currentClient,
     profile,
-    // The Profile page's "Intro calls" graph should only count calls actually
-    // scheduled from the Dials page (see handleScheduleIntroCallFromDial in
-    // js/dials.js, which leaves logToGraph at its default true) — logging an
-    // Intro call here, via a Client's own Timeline "+" menu, must NOT also
-    // credit the graph a second time, so this explicitly opts out.
-    logToGraph: false,
-    onScheduled: async (client) => {
-      await supabase.from("client_events").insert({
-        client_id: client.id,
-        event_type: "intro_call",
-        event_date: eventDate || new Date().toISOString(),
-        details: { via: "calendly_link", time: time || null, timezone: time ? timezone : null },
-        created_by: profile.id,
-      });
-      setTimeout(() => els.introCallPopup.classList.add("hidden"), 1200);
-      await loadClientEvents();
-      renderModalBody();
-    },
+    onScheduled: (client, info) => scheduleTimelineIntro(client, eventDate, time, timezone, info),
   });
 }
+
 
 // ---------------------------------------------------------------------------
 // Profile / Progress / Timeline sub-tabs — only shown in view mode (creating
@@ -2443,8 +2527,12 @@ function validateAndCollect() {
   if (missing.length) {
     missing.forEach((key) => {
       const el = els.clientModalBody.querySelector(`.field-required-msg[data-field="${key}"]`);
-      if (el) el.classList.remove("hidden");
+      if (el) { el.classList.remove("hidden"); el.closest(".accordion-section")?.classList.add("open"); }   // show the section the missing field is in
     });
+    // after OK, land on the first missing field
+    const firstMissing = els.clientModalBody.querySelector(".field-required-msg:not(.hidden)");
+    const focusAfterOk = () => { els.requiredPopupOk.removeEventListener("click", focusAfterOk); const f = firstMissing?.closest(".form-group, .form-row, div")?.querySelector("input, select, textarea"); firstMissing?.scrollIntoView?.({ block: "center" }); f?.focus(); };
+    els.requiredPopupOk.addEventListener("click", focusAfterOk);
     els.requiredPopupText.textContent = `Please fill out the missing information. The following is required: ${popupLabels.join(", ")}.`;
     els.requiredPopup.classList.remove("hidden");
     return null;
@@ -2466,7 +2554,7 @@ function renderModalBody() {
   renderSubtabsBar();
 
   if (currentMode === "create") {
-    els.clientModalTitle.textContent = "New client";
+    els.clientModalTitle.textContent = `New ${createClientType || "client"}`;
     els.clientModalSubtitle.classList.add("hidden");
     els.clientModalBody.innerHTML = `
       <div id="clientModalError" class="error-msg hidden"></div>
@@ -2554,6 +2642,7 @@ function renderModalBody() {
     wireReferralsTab();
   } else if (currentSubTab === "timeline") {
     wireTimelineTab();
+    mountClientCalls(currentClient, els.clientModalBody);
   } else if (currentSubTab === "progress") {
     positionProgressConnectors();
     wireProgressMetWith();

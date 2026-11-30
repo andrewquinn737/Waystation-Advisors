@@ -1,9 +1,9 @@
-import { loadTeamScopeAccounts, groupsByTeam, teamIdsOf } from "./teamScope.js";
+import { loadTeamScopeAccounts, groupsByTeam, teamIdsOf, withoutAi } from "./teamScope.js";
 import { supabase } from "./supabaseClient.js";
 import { requireSession, showError } from "./auth.js";
-import { STATES, escapeHtml, defaultClient } from "./clientForm.js";
+import { STATES, escapeHtml, defaultClient, stateOptionsHTML, stateToCode } from "./clientForm.js";
 import { buildIntroCallFormHTML, wireIntroCallForm } from "./introCall.js";
-import { rfContact, contactActionIcons, stopContactActionPropagation, wireQuickSendButtons, locationPinLink, buildPhoneNumbersHTML } from "./contactIcons.js";
+import { buildSmsHref, rfContact, contactActionIcons, stopContactActionPropagation, wireQuickSendButtons, locationPinLink, buildPhoneNumbersHTML } from "./contactIcons.js";
 import {
   wireAdvancedSettingsPopup,
   resolvePersonalizedEmailBody,
@@ -19,16 +19,21 @@ import { findPriorOutbound, followUpAlreadySent, stripReplyPrefix } from "./foll
 import { wirePageHeaderMenu, closeAllPageHeaderMenus as closePageHeaderMenu } from "./pageHeaderMenu.js";
 import { lockPageScroll, unlockPageScroll } from "./modalLock.js";
 import { getDealSide, wireDealSideToggle } from "./dealSide.js";
-import { getVisibleAccountIds, wireAccountsVisiblePopup, initDefaultToSelf } from "./accountsVisible.js";
-import { createNotification, wireNotificationsToggle } from "./notifications.js";
+import { getVisibleAccountIds, setVisibleAccountIds, wireAccountsVisiblePopup, initDefaultToSelf } from "./accountsVisible.js";
+import { wireNotificationsToggle } from "./notifications.js";
+import { createImportWizard } from "./importWizard.js";
 import { startCall, isCallActive, primeAudio } from "./callSession.js";
+import { callBlocked } from "./testCallGuard.js";
 import { wireAutodialToggle, wireProfileToggle } from "./autodial.js";
 import { cacheGet, cacheSet, isNetworkError, showOfflineNotice, hideOfflineNotice, withNetworkRetry } from "./offlineCache.js";
 import { timeOptionsHTML, timezoneOptionsHTML, defaultTimezone, zonedTimeToUtcIso } from "./eventTime.js";
-import { skeletonListHtml } from "./placeholders.js";
+import { skeletonListHtml, skeletonSheetHtml } from "./placeholders.js";
 import { openSubmissionPopup, sendLeadToSheetAndSlack, describeDelivery } from "./intakeForm.js";
-import { showNotice } from "./notice.js";
+import { showNotice, showToast } from "./notice.js";
+import { msg as friendlyMsg } from "./copyCommon.js";
 import { keepRecordingForDial, discardRecordingsForDial, signedRecordingUrl } from "./callRecordings.js";
+import { initDialsHome } from "./dialsHome.js";
+import { seqBadgeHTML, seqPanelHTML, wireSeqPanel, mountMandatePicker, defaultMandateForBuyer, prepareList, describePrepare, runSequenceSetupFlow } from "./copyReview.js";
 
 const session = await requireSession();
 if (!session) throw new Error("redirecting to login");
@@ -46,6 +51,7 @@ const isTeamLead = profile?.role === "team_lead";
 initDefaultToSelf(profile.id);
 
 let allLists = []; // every dial_lists row (all types/statuses)
+let dialsLoadFailed = false; // the list's dials could not be loaded: show a Retry state, never "all caught up"
 let dials = []; // dials belonging to the currently selected tab
 // Buyer support was removed from the UI (the app was sellers-only for a
 // while) but the `dial_lists.dial_type` column never went away — it's now
@@ -178,6 +184,8 @@ const els = {
   menuAddNewBtn: document.getElementById("menuAddNewBtn"),
   menuImportBtn: document.getElementById("menuImportBtn"),
   menuSelectBtn: document.getElementById("menuSelectBtn"),
+  menuShowAllBtn: document.getElementById("menuShowAllBtn"),
+  menuShowAllLabel: document.getElementById("menuShowAllLabel"),
   menuSearchBtn: document.getElementById("menuSearchBtn"),
   dialsSearchBar: document.getElementById("dialsSearchBar"),
   dialsSearchInput: document.getElementById("dialsSearchInput"),
@@ -216,6 +224,7 @@ const els = {
   confirmDeleteTabModal: document.getElementById("confirmDeleteTabModal"),
   addTabBtn: document.getElementById("addTabBtn"),
   dialsTableWrap: document.getElementById("dialsTableWrap"),
+  dialTabSeqBtn: document.getElementById("dialTabSeqBtn"),
   dialModalBackdrop: document.getElementById("dialModalBackdrop"),
   dialModalHeader: document.getElementById("dialModalHeader"),
   dialModalError: document.getElementById("dialModalError"),
@@ -227,6 +236,7 @@ const els = {
   requiredPopup: document.getElementById("requiredPopup"),
   requiredPopupText: document.getElementById("requiredPopupText"),
   requiredPopupOk: document.getElementById("requiredPopupOk"),
+  requiredPopupFill: document.getElementById("requiredPopupFill"),
   newListModal: document.getElementById("newListModal"),
   newListError: document.getElementById("newListError"),
   newListNameInput: document.getElementById("newListNameInput"),
@@ -348,6 +358,9 @@ function updateDialTabClientBtnVisibility() {
 }
 updateDialTabClientBtnVisibility();
 if (isAdmin || isTeamLead) els.menuAccountsVisibleBtn.classList.remove("hidden");
+// Sellers/Buyers is shown here too, as early as Accounts visible (it used to wait for the end of this file, so anything that went
+// wrong in between left the Calls gear with only "Advanced"). Its click handling is wired further down.
+if (isAdmin || isTeamLead) els.dealSideToggleBtn.classList.remove("hidden");
 // Manual "+ new tab" creation — same admin/team-lead-only scope as CSV
 // import above (interns can't create tabs at all; enforced server-side too,
 // see the dial_lists_insert_own RLS policy).
@@ -394,6 +407,7 @@ els.introCallPopupClose.addEventListener("click", () => {
   const back = onIntroCallPopupClosed;
   onIntroCallPopupClosed = null;
   if (back) back();
+  else revertIntroStatus(); // closed the chooser without booking: the dial and its placeholder client go back like Cancel on the time step
 });
 
 function openConfirmDelete(onConfirm) {
@@ -450,7 +464,7 @@ function dialDisplayName(d) {
   return d.full_name || "Unnamed dial";
 }
 function dialLocation(d) {
-  return [d.city, d.state].filter(Boolean).join(", ") || "—";
+  return [d.city, stateToCode(d.state)].filter(Boolean).join(", ") || "—";
 }
 // "Company name, City, State" — used in the mobile card list's subtitle
 // line (plain text, no styling needed there).
@@ -489,343 +503,8 @@ function emptyDial() {
 // the file.
 // ---------------------------------------------------------------------------
 
-// Minimal RFC4180-ish CSV parser: handles quoted fields (including embedded
-// commas/newlines) and "" as an escaped quote inside a quoted field. Good
-// enough for CSVs exported from Excel/Google Sheets/Numbers, which is the
-// only realistic source here.
-function parseCSV(text) {
-  const rows = [];
-  let row = [];
-  let field = "";
-  let inQuotes = false;
-  let i = 0;
-  const len = text.length;
-  while (i < len) {
-    const ch = text[i];
-    if (inQuotes) {
-      if (ch === '"') {
-        if (text[i + 1] === '"') {
-          field += '"';
-          i += 2;
-          continue;
-        }
-        inQuotes = false;
-        i++;
-        continue;
-      }
-      field += ch;
-      i++;
-      continue;
-    }
-    if (ch === '"') {
-      inQuotes = true;
-      i++;
-      continue;
-    }
-    if (ch === ",") {
-      row.push(field);
-      field = "";
-      i++;
-      continue;
-    }
-    if (ch === "\r") {
-      i++;
-      continue;
-    }
-    if (ch === "\n") {
-      row.push(field);
-      rows.push(row);
-      row = [];
-      field = "";
-      i++;
-      continue;
-    }
-    field += ch;
-    i++;
-  }
-  if (field.length || row.length) {
-    row.push(field);
-    rows.push(row);
-  }
-  return rows;
-}
-
-// column header (any reasonable spelling/casing) -> dial field name. Each
-// dial field only ever gets matched to the FIRST header that matches one of
-// its aliases, so a CSV with both "Phone" and "Mobile" columns doesn't have
-// the second one silently overwrite the first. "contact_status" is special —
-// its raw cell values aren't dial field text, they're CSV export statuses
-// that need translating through CSV_STATUS_VALUE_MAP (see rowsToDials).
-const DIAL_FIELD_ALIASES = {
-  // A single "Full Name" column maps straight to the dial's own full_name
-  // column; separate "First Name"/"Last Name" columns (still real, still
-  // seen in some sheets) get joined into one at the end of the row-building
-  // loop instead — see the special-casing in rowsToDials below, same
-  // pattern as contact_status's own translation step.
-  full_name: ["full name", "fullname", "name", "client name", "contact name"],
-  first_name: ["first name", "firstname", "first"],
-  last_name: ["last name", "lastname", "last"],
-  company_name: ["company name", "company", "business name", "business"],
-  email: ["email", "email address", "e mail"],
-  // "Phone - Mobile" (some CRM exports' own naming for the personal cell
-  // number, distinct from "Phone - Website" below) normalizes to "phone
-  // mobile". "Mobie number" is a real, observed header typo (missing the
-  // "l" in "Mobile") from an actual imported sheet — kept as its own
-  // literal alias since it's a genuine header text some spreadsheet out
-  // there uses, not something a smarter normalizer would catch.
-  mobile_phone: ["mobile phone", "mobile", "cell phone", "cell", "phone", "phone number", "phone mobile", "mobile number", "mobie number"],
-  // "Phone - Website" is that same export's naming for the general/company
-  // line (associated with the business's own website/HQ, not a person's
-  // cell) — normalizes to "phone website". "Company number" is another
-  // real observed header for this same field.
-  company_phone: ["company phone", "office phone", "business phone", "work phone", "phone website", "company number"],
-  linkedin: ["linkedin", "linkedin url", "linkedin profile"],
-  city: ["city"],
-  state: ["state"],
-  website: ["website", "url", "web site", "web address", "business url"],
-  // "Mandate" alone (no "- Industry sector" suffix) is the real header seen
-  // on the Austin Price sheet — the same field, just named more tersely.
-  industry: ["industry", "industry sector", "sector", "mandate industry sector", "mandate"],
-  summary: ["summary", "notes", "description"],
-  // Exact-match only (see headerMatchesField below), so this never collides
-  // with summary's own bare "notes" alias above — a "Call notes" column
-  // saves into the dial's Call notes box (call_notes), completely separate
-  // from the Summary field.
-  call_notes: ["call notes", "callnotes", "call note"],
-  contact_status: ["status"],
-  // AI-written cold-outreach emails (one pair per company), stored on the dial
-  // but never shown in the regular dial view — used by Advanced settings'
-  // Recommended first/second email (see resolveRecommendedEmail in
-  // js/advancedSettings.js) and by Select mode's Mass email. Each email comes
-  // in as separate parts that rowsToDials compiles into the dial's single
-  // email_1/email_2 text (one blank line between parts): Email 1 =
-  // greeting + pitch + CTA, Email 2 = greeting + body. One "Subject" column
-  // serves both: it's Email 1's subject, and Email 2 is sent as a follow-up
-  // threaded onto Email 1 ("Re: <subject>").
-  email_1_greeting: ["email 1 greeting"],
-  email_1_pitch: ["email 1 pitch"],
-  email_1_cta: ["email 1 cta", "email 1 call to action"],
-  email_subject: ["subject", "email subject", "subject line"],
-  email_2_greeting: ["email 2 greeting"],
-  email_2_body: ["email 2 body"],
-};
-
-// A "Status" column's cell values (as seen in real CSV exports) -> this
-// app's internal contact_status enum (see CONTACT_STATUSES above). Keys are
-// normalized the same way as everything else (trimmed, lowercased) but
-// punctuation like "/" and "-" is kept since it's part of the label itself —
-// see normalizeStatusValue. An empty cell maps to "uncontacted" explicitly
-// (rather than just being skipped), matching "Empty box = Uncontacted".
-// Any value with no match here is simply left alone (falls back to whatever
-// the dials table's own default is, currently also "uncontacted").
-const CSV_STATUS_VALUE_MAP = {
-  "": "uncontacted",
-  "passed/dead": "not_interested",
-  "scheduling intro": "intro_call_scheduled",
-  "call unanswered": "no_response",
-  "not a fit": "not_interested",
-  "completed outreach": "unable_to_contact",
-  "busy, call back": "busy_callback",
-  "busy call back": "busy_callback",
-  "busy": "busy_callback",
-  "follow-up": "no_response",
-  "follow up": "no_response",
-};
-
-function normalizeStatusValue(v) {
-  return String(v || "").trim().toLowerCase();
-}
-
-function normalizeHeader(h) {
-  return String(h || "")
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-// contact_status is matched more loosely than every other field: real CSV
-// exports/spreadsheets label this column all sorts of things ("Status",
-// "Call Status", "Contact Status", "Lead Status", "Current Status", ...), so
-// requiring an exact match against a fixed alias list (like every other
-// field below) kept missing real headers that simply weren't the bare word
-// "status" — which meant NO column ever got mapped to contact_status for
-// that CSV, every imported row was built with contact_status left
-// completely unset, and the insert failed with "null value in column
-// contact_status violates not-null constraint" (see rowsToDials's own
-// baseline default for the second, belt-and-suspenders layer of this fix).
-// "contains" is safe here specifically because it only runs for the one
-// field where we WANT breadth — every other field still requires an exact
-// alias match, so e.g. a "Sub status" or "Status notes" column won't get
-// misrouted into some unrelated field.
-function headerMatchesField(field, aliases, norm) {
-  if (field === "contact_status") return norm.includes("status");
-  return aliases.some((a) => normalizeHeader(a) === norm);
-}
-
-// Maps each column index in the header row to a dial field key, wherever a
-// match is found — unmatched columns are simply ignored on import.
-function buildHeaderFieldMap(headerRow) {
-  const map = {};
-  const usedFields = new Set();
-  headerRow.forEach((rawHeader, colIndex) => {
-    const norm = normalizeHeader(rawHeader);
-    if (!norm) return;
-    for (const [field, aliases] of Object.entries(DIAL_FIELD_ALIASES)) {
-      if (usedFields.has(field)) continue;
-      if (headerMatchesField(field, aliases, norm)) {
-        map[colIndex] = field;
-        usedFields.add(field);
-        break;
-      }
-    }
-  });
-  return map;
-}
-
-// The edit form's State field is a dropdown of full state names (STATES in
-// clientForm.js), so a stored value that isn't exactly one of those shows as
-// blank there — which is what happened to most imported dials, since CSVs
-// almost always carry the 2-letter postal abbreviation ("TX"), not "Texas".
-const STATE_ABBREVIATIONS = {
-  AL: "Alabama", AK: "Alaska", AZ: "Arizona", AR: "Arkansas", CA: "California", CO: "Colorado",
-  CT: "Connecticut", DE: "Delaware", FL: "Florida", GA: "Georgia", HI: "Hawaii", ID: "Idaho",
-  IL: "Illinois", IN: "Indiana", IA: "Iowa", KS: "Kansas", KY: "Kentucky", LA: "Louisiana",
-  ME: "Maine", MD: "Maryland", MA: "Massachusetts", MI: "Michigan", MN: "Minnesota",
-  MS: "Mississippi", MO: "Missouri", MT: "Montana", NE: "Nebraska", NV: "Nevada",
-  NH: "New Hampshire", NJ: "New Jersey", NM: "New Mexico", NY: "New York", NC: "North Carolina",
-  ND: "North Dakota", OH: "Ohio", OK: "Oklahoma", OR: "Oregon", PA: "Pennsylvania",
-  RI: "Rhode Island", SC: "South Carolina", SD: "South Dakota", TN: "Tennessee", TX: "Texas",
-  UT: "Utah", VT: "Vermont", VA: "Virginia", WA: "Washington", WV: "West Virginia",
-  WI: "Wisconsin", WY: "Wyoming",
-};
-
-// Converts a CSV's State cell to the exact dropdown value: a 2-letter
-// abbreviation in any casing ("TX", "tx"), or a full name in any casing
-// ("texas"), both come out as the canonical STATES entry. Anything else
-// (a foreign province, "DC", free text) is left exactly as written rather
-// than guessed at, so no data is lost.
-// Options for the edit form's State select. A stored value is always kept
-// exactly as saved ("UT" stays "UT"): it selects its matching state, and a
-// value that isn't a US state ("DC", a province) gets its own option, so
-// saving the form never wipes or rewrites a state the caller didn't touch.
-function stateOptionsHtml(current) {
-  const raw = String(current || "").trim();
-  const match = raw ? normalizeStateValue(raw) : "";
-  const known = STATES.includes(match);
-  const extra = raw && !known ? `<option value="${escapeHtml(raw)}" selected>${escapeHtml(raw)}</option>` : "";
-  return extra + STATES.map((s) => (known && s === match)
-    ? `<option value="${escapeHtml(raw)}" selected>${s}</option>`
-    : `<option value="${s}">${s}</option>`).join("");
-}
-
-function normalizeStateValue(raw) {
-  const v = String(raw || "").trim();
-  if (!v) return v;
-  const byAbbreviation = STATE_ABBREVIATIONS[v.toUpperCase()];
-  if (byAbbreviation) return byAbbreviation;
-  const byName = STATES.find((s) => s.toLowerCase() === v.toLowerCase());
-  return byName || v;
-}
-
-// Turns parsed CSV rows (including the header row at index 0) into an array
-// of dials-table-ready insert objects for `listId`. Blank rows (every cell
-// empty) are skipped.
-function rowsToDials(rows, listId) {
-  if (rows.length < 2) return [];
-  const fieldMap = buildHeaderFieldMap(rows[0]);
-  return rows
-    .slice(1)
-    .filter((r) => r.some((cell) => (cell || "").trim() !== ""))
-    .map((r) => {
-      // contact_status always starts with a valid fallback value baked in —
-      // even if this CSV has no recognizable Status column at all (see
-      // headerMatchesField above), every row built here still has SOME
-      // explicit, valid value for it. Gets overwritten below if a Status
-      // column was actually found and mapped.
-      const d = { list_id: listId, contact_status: "uncontacted" };
-      Object.entries(fieldMap).forEach(([colIndex, field]) => {
-        const v = (r[Number(colIndex)] || "").trim();
-        // A "Status" column's cell isn't plain text to copy over — it's a CSV
-        // export label that needs translating through CSV_STATUS_VALUE_MAP
-        // into this app's own contact_status enum (see the map's comment
-        // above). Whenever a Status column is present at all, EVERY row must
-        // come out with some valid contact_status value (never just left
-        // unset) — falling back to "uncontacted" for anything not in the map
-        // (per spec: "if the box does not match anything in the list, mark
-        // it as uncontacted"). This also happens to be required for
-        // correctness, not just intent: supabase-js's bulk insert() sends one
-        // shared column list for the whole batch, so a handful of rows in the
-        // same import quietly having NO contact_status key (while others do)
-        // gets those rows' contact_status sent as an explicit NULL rather
-        // than falling back to the column's DEFAULT — which is exactly what
-        // was tripping the "null value in column contact_status violates
-        // not-null constraint" error.
-        if (field === "contact_status") {
-          const norm = normalizeStatusValue(v);
-          if (CSV_STATUS_VALUE_MAP[norm]) {
-            d.contact_status = CSV_STATUS_VALUE_MAP[norm];
-          } else if (norm.includes("nda") || norm.includes("loi")) {
-            // NDA/LOI-stage statuses (e.g. "NDA Signed", "LOI Signed" — real
-            // deal-stage values seen in actual CSV exports that aren't in
-            // CSV_STATUS_VALUE_MAP above, since they're specific to certain
-            // sheets rather than universal) count as real, live engagement —
-            // grouped under "Accepted intro call" rather than falling all
-            // the way back to "Uncontacted" like every other unrecognized
-            // value.
-            d.contact_status = "intro_call_scheduled";
-          } else {
-            d.contact_status = "uncontacted";
-          }
-          return;
-        }
-        if (v) d[field] = v;
-      });
-      // dials no longer has separate first_name/last_name columns (see the
-      // full_name migration) — a CSV with those (instead of, or alongside, a
-      // "Full Name" column) gets them joined into one full_name value here.
-      // An explicit Full Name column (set directly above, same as any other
-      // field) always wins if this same CSV happened to have both; first_name/
-      // last_name are just temporary holders, deleted below either way.
-      if (!d.full_name) {
-        const combined = `${d.first_name || ""} ${d.last_name || ""}`.trim();
-        if (combined) d.full_name = combined;
-      }
-      delete d.first_name;
-      delete d.last_name;
-      // Compile each email's parts into its one stored text, a blank line
-      // between parts (empty parts are skipped, so a missing CTA leaves no
-      // stray gap). Sets nothing at all if a CSV has none of the parts.
-      const compile = (...parts) => parts.filter(Boolean).join("\n\n");
-      const email1 = compile(d.email_1_greeting, d.email_1_pitch, d.email_1_cta);
-      const email2 = compile(d.email_2_greeting, d.email_2_body);
-      if (email1) d.email_1 = email1;
-      if (email2) d.email_2 = email2;
-      delete d.email_1_greeting;
-      delete d.email_1_pitch;
-      delete d.email_1_cta;
-      delete d.email_2_greeting;
-      delete d.email_2_body;
-      if (d.state) d.state = normalizeStateValue(d.state);
-      // A sheet that lists the same number under both mobile and company
-      // can't tell us which one it really is, so it's saved once, under
-      // mobile only, and flagged so the detail view labels it "(Unsure)"
-      // instead of "(Mobile)" — see mobile_phone_unsure and
-      // buildPhoneNumbersHTML. Compared by digits only, so "(801) 555-1234"
-      // and "801-555-1234" count as the same number. Set explicitly on
-      // EVERY row (true or false), never left off: supabase-js's bulk
-      // insert() sends one shared column list for the whole batch, so a row
-      // missing the key would go in as an explicit NULL and trip the
-      // column's NOT NULL constraint (same reason contact_status is always
-      // set above).
-      const mobileDigits = (d.mobile_phone || "").replace(/\D/g, "");
-      const companyDigits = (d.company_phone || "").replace(/\D/g, "");
-      d.mobile_phone_unsure = Boolean(mobileDigits) && mobileDigits === companyDigits;
-      if (d.mobile_phone_unsure) delete d.company_phone;
-      return d;
-    });
-}
+// The parser, column auto-mapping and row building live in js/csvImport.js; the preview/mapping/duplicate screen
+// and the chunked import in js/importWizard.js.
 
 // Local calendar date (not UTC) as YYYY-MM-DD — used for the "Did call
 // today" toggle, which just compares against this rather than needing a
@@ -944,7 +623,9 @@ async function autoMarkContacted(dial, method) {
 // has really taken over, which shows up as this page going into the background. (Cancelling the prompt
 // leaves the page in front, so nothing is recorded; a pending tap expires after 45 s.)
 let pendingNative = null;
-function dialViaPhone(dial, method, phone) {
+async function dialViaPhone(dial, method, phone) {
+  if (await callBlocked(phone)) return;
+  countCallTry(dial, phone, method);
   pendingNative = { dial, method, at: Date.now(), left: false, busy: false };
   window.location.href = `tel:${phone}`;
 }
@@ -964,6 +645,13 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("pagehide", () => { if (pendingNative) { pendingNative.left = true; commitPendingNative(); } });
 
+// Count tries on the same number in a row, so Autodial knows a mobile has only been rung once (see autodialTarget). Called only once a
+// call is really placed (the call session's onDialed, or the phone's own dialer opened): a call the test lock refused, a blocked
+// microphone or "already on a call" never counts as the first ring.
+function countCallTry(dial, phone, method) {
+  autoCall = autoCall?.dialId === dial.id && autoCall.method === method && autoCall.phone === phone
+    ? { ...autoCall, attempt: autoCall.attempt + 1 } : { dialId: dial.id, method, phone, attempt: 1 };
+}
 function placeCall(dial, phone, method) {
   // "Transcript calling" off (Dials > Advanced): plain calling through the phone's own dialer, no in-app call.
   if (profile.transcript_calling_enabled === false) {
@@ -972,10 +660,40 @@ function placeCall(dial, phone, method) {
   }
   startCall({
     dial, phone, method, profile,
-    onDialed: () => autoMarkContacted(dial, method),
+    onDialed: () => { countCallTry(dial, phone, method); return autoMarkContacted(dial, method); },
     onSummary: () => { if (currentDial?.id === dial.id) loadDialTranscript(); },
     onRecordingSaved: () => { if (currentDial?.id === dial.id) loadDialTranscript(); },
     fallbackTel: (num) => dialViaPhone(dial, method, num),
+    // After hangup: one-tap outcome (the DB links it to this call) and straight on to the next company.
+    // Same outcomes, labels and follow-ups as the card (callback time picker, intro booking), so there is one flow, not two.
+    outcomes: OUTCOME_CHIPS,
+    onOutcome: async (status) => {
+      if (!(currentDial?.id === dial.id && dialMode === "view")) return false;
+      if (status === "intro_call_scheduled" && dial.contact_status !== "intro_call_scheduled" && introInfoMissing(dial)) return false;
+      introRevert = status === "intro_call_scheduled" && dial.contact_status !== "intro_call_scheduled" ? snapIntro(dial) : null;
+      const isCallback = !!OUTCOMES.find((o) => o.status === status)?.callback;
+      const target = autodialTarget(status); // decided before the save, so the right "next" company is used
+      if (target) primeAudio();
+      const saved = !!(await updateDialStatus(status));
+      if (!saved) return false;
+      if (status === "intro_call_scheduled") handleScheduleIntroCallFromDial(dial);
+      else if (isCallback) openCallbackModal(dial, target ? { after: () => runAutodial(target) } : {}); // the callback time is picked first
+      else if (target) setTimeout(() => runAutodial(target), 0);
+      return true;
+    },
+    // Autodial on: a call nobody picked up is logged as "No answer" by itself, then Autodial carries on (a mobile is rung a
+    // second time first). A voicemail greeting counts as answered, so those still wait for the caller to pick the outcome.
+    onNoAnswer: () => {
+      if (!profile.autodial_enabled) return;
+      setTimeout(async () => {
+        if (!(currentDial?.id === dial.id && dialMode === "view") || isCallActive()) return; // the caller already moved on
+        const target = autodialTarget("no_response");
+        if (!(await updateDialStatus("no_response"))) return; // error is shown on the card; the caller picks it by hand
+        showToast("No answer. Marked as No answer.");
+        if (target) runAutodial(target);
+      }, 1500);
+    },
+    onNext: () => { const t = nextCompanyTarget(); if (t?.dial) { primeAudio(); runAutodial(t); } else showNotice("Nothing more is due. Check Callbacks, or pick another list.", { title: "Next company" }); },
   });
 }
 document.addEventListener(
@@ -985,8 +703,9 @@ document.addEventListener(
     if (!btn) return;
     e.preventDefault();
     e.stopPropagation();
-    const dial = dials.find((d) => d.id === btn.dataset.dialId) || (currentDial?.id === btn.dataset.dialId ? currentDial : null);
+    const dial = dials.find((d) => d.id === btn.dataset.dialId) || (currentDial?.id === btn.dataset.dialId ? currentDial : null) || home?.dialById?.(btn.dataset.dialId);
     if (dial) placeCall(dial, btn.dataset.tel, btn.dataset.method || "mobile");
+    if (btn.closest(".dh-row") && home?.openCall) setTimeout(() => home.openCall(btn.dataset.dialId), 400); // call sheet: open the card to log the outcome
   },
   true
 );
@@ -1005,10 +724,9 @@ async function loadDialTranscript() {
   const dialId = currentDial.id;
   const { data, error } = await supabase
     .from("calls")
-    .select("id, started_at, duration_sec, answered, transcribed, skip_reason, summary, dial_method, recording_path")
+    .select("id, started_at, duration_sec, answered, transcribed, skip_reason, summary, dial_method, recording_path, mode, call_outcome")
     .eq("dial_id", dialId)
     .eq("direction", "outbound")
-    .eq("mode", "in_app")
     .order("started_at", { ascending: false })
     .limit(5);
   const el = document.getElementById("dialTranscriptBody");
@@ -1021,13 +739,16 @@ async function loadDialTranscript() {
     .map((c) => {
       const when = new Date(c.started_at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
       const dur = c.duration_sec ? ` · ${Math.floor(c.duration_sec / 60)}:${String(c.duration_sec % 60).padStart(2, "0")}` : "";
-      const body = c.summary
+      const NATIVE = { mic_denied: "the microphone was blocked", mic_busy: "the microphone was in use", mic_missing: "no microphone was found", unknown_state: "the state couldn't be determined", no_cell: "no cell number on the profile" };
+      const body = c.mode === "native"
+        ? `Called from the phone's own dialer${NATIVE[c.skip_reason] ? ` (${NATIVE[c.skip_reason]})` : ""}: no transcript or recording.`
+        : c.summary
         ? escapeHtml(c.summary)
         : !c.answered
           ? "Not answered."
           : c.skip_reason
-            ? "Not recorded (call-recording rules for this state)."
-            : "No summary (call was too short).";
+            ? (c.skip_reason === "stt_failed" ? "The live transcript failed on this call." : "Not recorded (call-recording rules for this state).")
+            : c.transcribed ? "Summary is still being prepared." : "No transcript.";
       const lines = c.transcribed && c.answered ? `<details data-call-id="${c.id}"><summary>Full transcript</summary><div class="dial-transcript-lines"></div></details>` : "";
       const line = c.dial_method === "company" ? "Company line" : c.dial_method === "mobile" ? "Mobile" : "Call";
       const rec = c.recording_path ? `<div class="dial-recording" data-path="${escapeHtml(c.recording_path)}"><button type="button" class="btn secondary dial-recording-play">▶ Play recording</button></div>` : "";
@@ -1050,7 +771,8 @@ async function loadDialTranscript() {
           try { window.location.href = await signedRecordingUrl(path, 300, true); } catch { /* ignore */ }
         });
       } catch (err) {
-        box.innerHTML = `<div class="help-text">Couldn't load the recording: ${escapeHtml(err?.message || String(err))}</div>`;
+        const gone = /not found|404|no such|does not exist/i.test(err?.message || String(err));
+        box.innerHTML = `<div class="help-text">${gone ? "This recording is no longer available." : "Couldn't load the recording. Check your connection and tap Play again."}</div>`;
       }
     });
   });
@@ -1090,32 +812,40 @@ function buildCallNotesLiveHTML(dial) {
 // overwriting the just-typed text with stale data on the next render (see
 // goToDial/updateDialStatus/autoMarkContacted, all of which now `await`
 // this before doing anything else).
+// Returns true when there is nothing to save or the save worked, false when it failed. A failed save says so under the notes box in
+// plain words (never "Saved", never a raw error at the top of the card) and the text stays in the box so it can be saved again.
+function setNotesStatus(ok, text) {
+  const msg = document.getElementById("callNotesSavedMsg");
+  if (!msg) return;
+  msg.textContent = text;
+  msg.classList.toggle("bad", !ok);
+  msg.classList.remove("hidden");
+  clearTimeout(setNotesStatus.t);
+  if (ok) setNotesStatus.t = setTimeout(() => msg.classList.add("hidden"), 1500);
+}
 async function flushCallNotes() {
   const notesEl = document.getElementById("d_call_notes_live");
-  if (!notesEl || !currentDial) return;
+  if (!notesEl || !currentDial) return true;
   const val = notesEl.value.trim() || null;
-  if (val === (currentDial.call_notes || null)) return;
+  if (val === (currentDial.call_notes || null)) return true;
   const { error } = await supabase.from("dials").update({ call_notes: val }).eq("id", currentDial.id);
   if (error) {
-    showError(els.dialModalError, error);
-    return;
+    setNotesStatus(false, `Note not saved (${(friendlyMsg(error) || "no connection").replace(/\s*(and )?press Retry\.?/i, "").replace(/\.$/, "")}). Tap outside the box to try again.`);
+    return false;
   }
   currentDial.call_notes = val;
   const idx = dials.findIndex((d) => d.id === currentDial.id);
   if (idx !== -1) dials[idx].call_notes = val;
   await syncTodaysCallLogSnapshot({ call_notes: val });
+  return true;
 }
 
 function wireCallNotesAutosave() {
   const notesEl = document.getElementById("d_call_notes_live");
   if (!notesEl || !currentDial) return;
   notesEl.addEventListener("blur", async () => {
-    await flushCallNotes();
-    const msg = document.getElementById("callNotesSavedMsg");
-    if (msg) {
-      msg.classList.remove("hidden");
-      setTimeout(() => msg.classList.add("hidden"), 1500);
-    }
+    const ok = await flushCallNotes();
+    if (ok) setNotesStatus(true, "Saved");
   });
 }
 
@@ -1144,7 +874,8 @@ async function loadLists() {
 }
 
 function filteredLists() {
-  const visibleAccountIds = getVisibleAccountIds();
+  // Only admins and team leads have the "Accounts visible" button; a filter an admin saved in this browser must not hide an intern's own tabs.
+  const visibleAccountIds = isAdmin || isTeamLead ? getVisibleAccountIds() : null;
   return allLists
     .filter(
       (l) =>
@@ -1189,7 +920,7 @@ function renderTabs() {
   }
 
   if (filtered.length === 0) {
-    els.dialTabs.innerHTML = `<span class="help-text">No lists yet — tap + to create one.</span>`;
+    els.dialTabs.innerHTML = `<span class="help-text">${simpleUi ? "No lists yet." : "No lists yet — tap + to create one."}</span>`;
   } else {
     const shown = shownTabLists(filtered);
     const hiddenCount = filtered.length - shown.length;
@@ -1225,6 +956,7 @@ function renderTabs() {
   els.dialTabs.appendChild(els.addTabBtn);
   updateArchiveMenuVisibility();
   loadDials();
+  if (!window.__staleCallsSwept) { window.__staleCallsSwept = true; supabase.rpc("close_my_stale_calls").then(() => {}, () => {}); }   // a call row left open by a closed page / dead phone is closed here (once the call is 2h old)
 }
 
 // The tab options menu (#dialTabArchiveMenu, plus its Transfer/Client
@@ -1291,6 +1023,13 @@ els.dialTabArchiveBtn.addEventListener("click", () => {
   setListArchived(archiveMenuTabId, currentStatus === "current");
 });
 
+els.dialTabSeqBtn.addEventListener("click", async () => {
+  if (!archiveMenuTabId) return;
+  const list = allLists.find((l) => l.id === archiveMenuTabId);
+  closeArchiveMenu();
+  if (list) await runSequenceSetupFlow(list, loadLists);
+});
+
 els.dialTabDeleteBtn.addEventListener("click", () => {
   if (!archiveMenuTabId) return;
   const tabId = archiveMenuTabId;
@@ -1345,7 +1084,7 @@ async function openTransferMenu() {
   // sideways to a third account.
   const list = filteredLists().find((l) => l.id === archiveMenuTabId);
   const isOwnTab = !list || list.created_by === profile.id;
-  let query = supabase.from("profiles").select("id, full_name").order("full_name", { ascending: true });
+  let query = supabase.from("profiles").select("id, full_name, role").order("full_name", { ascending: true });
   if (isTeamLead) {
     query = query.or(`role.eq.admin,and(role.in.(intern,independent_lead),team_id.in.(${teamIdsOf(profile).join(",")})),id.eq.${profile.id}`);
   }
@@ -1356,7 +1095,7 @@ async function openTransferMenu() {
     els.dialTabTransferList.innerHTML = `<div class="dial-tab-transfer-empty">Couldn't load accounts.</div>`;
     return;
   }
-  const targets = data || [];
+  const targets = withoutAi(data);
   if (!targets.length) {
     els.dialTabTransferList.innerHTML = `<div class="dial-tab-transfer-empty">No other accounts yet.</div>`;
   } else {
@@ -1374,19 +1113,29 @@ async function openTransferMenu() {
     const ownerHTML = ownerTarget
       ? `<div class="dial-tab-transfer-owner">${escapeHtml(ownerTarget.full_name)} (tab owner)</div><div class="dial-tab-transfer-divider"></div>`
       : "";
-    const optionsHTML = otherTargets.length
-      ? otherTargets
-          .map((p) => `<button type="button" class="dial-tab-transfer-option" data-id="${p.id}">${escapeHtml(p.full_name)}${p.id === profile.id ? " (you)" : ""}</button>`)
-          .join("")
-      : `<div class="dial-tab-transfer-empty">No other accounts yet.</div>`;
-    els.dialTabTransferList.innerHTML = ownerHTML + optionsHTML;
-    els.dialTabTransferList.querySelectorAll(".dial-tab-transfer-option").forEach((btn) => {
-      btn.addEventListener("click", () => completeTransfer(btn.dataset.id));
+    const ROLE = { admin: "admin", team_lead: "team lead", intern: "intern", independent_lead: "independent lead" };
+    const option = (p) => `<button type="button" class="dial-tab-transfer-option" data-id="${p.id}" data-name="${escapeHtml(p.full_name || "")}"><span>${escapeHtml(p.full_name)}${p.id === profile.id ? " (you)" : ""}</span><small>${ROLE[p.role] || ""}</small></button>`;
+    const searchHTML = otherTargets.length > 6 ? `<input type="search" class="dial-tab-transfer-search" placeholder="Search people" aria-label="Search people" autocomplete="off">` : "";
+    els.dialTabTransferList.innerHTML = `${searchHTML}<div class="dial-tab-transfer-confirm hidden"></div><div class="dial-tab-transfer-opts">${ownerHTML}${otherTargets.length ? otherTargets.map(option).join("") : `<div class="dial-tab-transfer-empty">No other accounts yet.</div>`}</div>`;
+    const confirmBox = els.dialTabTransferList.querySelector(".dial-tab-transfer-confirm");
+    const optsBox = els.dialTabTransferList.querySelector(".dial-tab-transfer-opts");
+    els.dialTabTransferList.querySelector(".dial-tab-transfer-search")?.addEventListener("input", (e) => {
+      const q = e.target.value.trim().toLowerCase();
+      optsBox.querySelectorAll(".dial-tab-transfer-option").forEach((b) => { b.hidden = !!q && !b.dataset.name.toLowerCase().includes(q); });
+    });
+    // Two steps so a stray tap never hands a whole tab to the wrong person.
+    optsBox.querySelectorAll(".dial-tab-transfer-option").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        optsBox.classList.add("hidden"); confirmBox.classList.remove("hidden");
+        confirmBox.innerHTML = `<div>Send this tab to <b>${escapeHtml(btn.dataset.name)}</b>? They get all its leads.</div><div class="dial-tab-transfer-confirm-btns"><button type="button" class="btn secondary" data-no>Cancel</button><button type="button" class="btn secondary" data-yes>Send</button></div>`;
+        confirmBox.querySelector("[data-no]").addEventListener("click", () => { confirmBox.classList.add("hidden"); optsBox.classList.remove("hidden"); });
+        confirmBox.querySelector("[data-yes]").addEventListener("click", () => completeTransfer(btn.dataset.id, btn.dataset.name));
+      });
     });
   }
 }
 
-async function completeTransfer(targetId) {
+async function completeTransfer(targetId, targetName) {
   const tabId = archiveMenuTabId;
   if (!tabId) return;
   els.dialTabTransferMenu.classList.add("hidden");
@@ -1405,15 +1154,11 @@ async function completeTransfer(targetId) {
   const { error } = await supabase.rpc("transfer_dial_list", { p_list_id: tabId, p_new_owner: targetId });
   if (error) return showError(els.errorBox, error);
 
-  // Let the recipient know a tab of dials just landed in their account — see
-  // js/notifications.js. Best-effort: a failure here shouldn't block or
-  // error out the transfer itself, which already succeeded above.
-  if (targetId !== profile.id) {
-    createNotification(targetId, `${profile.full_name} sent you a list of people to contact.`, "dial_transfer");
-  }
+  // The recipient is notified by the database when the list changes hands (trigger dial_lists_notify_transfer).
 
   archiveMenuTabId = null;
   currentListId = null;
+  showToast(`Sent to ${targetName || "them"}.`);
   await loadLists();
 }
 
@@ -1914,38 +1659,70 @@ els.menuAddNewBtn.addEventListener("click", () => {
 // dragged in from the Finder/desktop onto #importDialsDropzone.
 // ---------------------------------------------------------------------------
 const MAX_IMPORT_FILES = 10;
-let selectedImportFiles = [];
+
+const importWizard = createImportWizard({
+  container: document.getElementById("importDialsPreview"),
+  profile, isTeamLead, teamIdsOf,
+  getMandate: () => importMandate.get(), type: () => currentType,
+  listNames: () => new Set(allLists.filter((l) => l.dial_type === currentType && !l.deleted_at).map((l) => (l.name || "").trim().toLowerCase())),
+  onChange: (s) => {
+    els.importDialsImportBtn.disabled = !s.readyFiles || s.loading || !s.rows;
+    els.importDialsImportBtn.textContent = s.rows ? `Import ${s.rows.toLocaleString("en-US")} lead${s.rows === 1 ? "" : "s"}` : "Import";
+  },
+});
 
 function openImportDialsModal() {
   els.importDialsError.classList.add("hidden");
   els.importDialsFileName.textContent = "";
   els.importDialsImportBtn.disabled = true;
+  els.importDialsImportBtn.textContent = "Import";
   els.importDialsFileInput.value = "";
-  selectedImportFiles = [];
+  importWizard.clear();
   els.importDialsModal.classList.remove("hidden");
+  resetImportResult();
+  importMandate = mountMandatePicker(els.importDialsImportBtn.parentNode);
   // Same seller-tab-only buyer attachment as els.addTabBtn's click handler
   // above.
   const isBuyerTab = currentType === "buyer";
   els.importDialsBuyerRow.classList.toggle("hidden", isBuyerTab);
-  if (!isBuyerTab) populateBuyerSelect(els.importDialsBuyerSelect);
+  if (isBuyerTab) importMandate.hide();
+  else populateBuyerSelect(els.importDialsBuyerSelect);
+  importWizard.loadAssignees();
 }
 
+// ---- email-sequence additions to the import flow (see js/copyReview.js) ----
+let importMandate = { get: () => null, set() {}, hide() {}, flagMissing() {} };
+function resetImportResult() {
+  document.getElementById("importDialsResult")?.remove();
+  els.importDialsImportBtn.classList.remove("hidden");
+  els.importDialsCancelBtn.textContent = "Cancel";
+}
+
+els.importDialsBuyerSelect.addEventListener("change", () => {
+  const sel = els.importDialsBuyerSelect;
+  const m = defaultMandateForBuyer(sel.options[sel.selectedIndex]?.textContent);
+  if (m) importMandate.set(m);
+});
 els.menuImportBtn.addEventListener("click", () => {
   closePageHeaderMenu();
   openImportDialsModal();
 });
-els.importDialsCancelBtn.addEventListener("click", () => els.importDialsModal.classList.add("hidden"));
+els.importDialsCancelBtn.addEventListener("click", () => {
+  if (importWizard.isBusy()) return; // an import is running: let it finish
+  els.importDialsModal.classList.add("hidden");
+});
+els.importDialsModal.addEventListener("click", (e) => { if (e.target.closest(".cr-mandate-btn")) importWizard.refreshMailboxWarning(); });
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !els.importDialsModal.classList.contains("hidden") && !importWizard.isBusy() && !document.querySelector("#noticeModal:not(.hidden)")) els.importDialsModal.classList.add("hidden");
+});
 // The visible "Choose CSV files" button just proxies to the real (hidden)
-// file input — clicking a styled button instead of the native input
-// directly gives a consistent look on both desktop (Finder) and mobile
-// (Files/Photos picker), both of which open from input[type=file] the same
-// way. Shared by both that input's change event AND a drag-and-drop onto
-// #importDialsDropzone (see wireImportDropzone below) — either path ends up
-// here with a plain array of File objects.
+// file input (consistent look on desktop and mobile pickers). Shared by the
+// input's change event AND a drag-and-drop onto #importDialsDropzone.
 function setSelectedImportFiles(files) {
-  const csvFiles = files.filter((f) => /\.csv$/i.test(f.name) || f.type === "text/csv");
+  const csvFiles = files.filter((f) => /\.(csv|tsv|txt)$/i.test(f.name) || f.type === "text/csv");
+  resetImportResult();
   if (csvFiles.length > MAX_IMPORT_FILES) {
-    selectedImportFiles = [];
+    importWizard.clear();
     els.importDialsFileName.textContent = "";
     els.importDialsImportBtn.disabled = true;
     els.importDialsError.textContent = `Select ${MAX_IMPORT_FILES} CSV files or fewer at a time (${csvFiles.length} selected).`;
@@ -1953,21 +1730,17 @@ function setSelectedImportFiles(files) {
     return;
   }
   els.importDialsError.classList.add("hidden");
-  selectedImportFiles = csvFiles;
   els.importDialsFileName.textContent = csvFiles.length
     ? `${csvFiles.length} file${csvFiles.length === 1 ? "" : "s"} selected: ${csvFiles.map((f) => f.name).join(", ")}`
-    : "";
-  els.importDialsImportBtn.disabled = !csvFiles.length;
+    : files.length ? "Those files are not CSVs. Export the sheet as CSV (File > Download > .csv) and choose that." : "";
+  importWizard.setFiles(csvFiles);
 }
 els.importDialsChooseBtn.addEventListener("click", () => els.importDialsFileInput.click());
 els.importDialsFileInput.addEventListener("change", () => {
   setSelectedImportFiles([...(els.importDialsFileInput.files || [])]);
 });
 
-// Drag-and-drop onto the dropzone — wired unconditionally (harmless on
-// touch devices, which never fire drag events at all; the drop-hint text
-// itself is what's actually hidden on mobile, see css/style.css). dragover
-// must call preventDefault() or the browser refuses the drop entirely.
+// Drag-and-drop onto the dropzone (harmless on touch devices; the hint text is desktop-only, see css/style.css).
 function wireImportDropzone() {
   const zone = els.importDialsDropzone;
   ["dragenter", "dragover"].forEach((evt) =>
@@ -1986,89 +1759,61 @@ function wireImportDropzone() {
 wireImportDropzone();
 
 els.importDialsImportBtn.addEventListener("click", async () => {
-  if (!selectedImportFiles.length) return;
+  if (!importWizard.summary().rows || importWizard.isBusy()) return;
   els.importDialsError.classList.add("hidden");
-  els.importDialsImportBtn.disabled = true;
-
-  // sort_order is computed once up front and incremented locally (rather
-  // than re-reading allLists.length each iteration, which stays stale until
-  // the final loadLists() below) so multiple new tabs land in file order
-  // instead of every one of them competing for the same slot.
-  let sortOrder = allLists.filter((l) => l.dial_type === currentType && l.status === "current").length;
-  let lastNewListId = null;
-  const failures = [];
-  const totalAttempted = selectedImportFiles.length;
-
-  for (const file of selectedImportFiles) {
-    try {
-      const text = await file.text();
-      const rows = parseCSV(text).filter((r) => r.some((c) => (c || "").trim() !== ""));
-      if (rows.length < 2) {
-        throw new Error("no data rows to import");
-      }
-      // Each file's tab name is its own filename (minus .csv), always
-      // created under Current — regardless of whether Current or Archived
-      // happens to be selected right now — per spec.
-      const tabName = file.name.replace(/\.csv$/i, "").trim() || "Imported";
-      const { data: newList, error: listErr } = await supabase
-        .from("dial_lists")
-        .insert({
-          name: tabName,
-          dial_type: currentType,
-          status: "current",
-          sort_order: sortOrder,
-          // Same reasoning as createNewList's own buyer_id — see there.
-          buyer_id: currentType === "seller" ? els.importDialsBuyerSelect.value || null : null,
-        })
-        .select()
-        .single();
-      if (listErr) throw listErr;
-      sortOrder++;
-
-      const dialRows = rowsToDials(rows, newList.id);
-      if (!dialRows.length) {
-        throw new Error("no data rows found");
-      }
-      const { error: insertErr } = await supabase.from("dials").insert(dialRows);
-      if (insertErr) throw insertErr;
-
-      lastNewListId = newList.id;
-    } catch (err) {
-      failures.push(`${file.name} (${err.message || "could not import"})`);
-    }
+  const mandate = currentType === "buyer" ? null : importMandate.get();
+  if (currentType !== "buyer" && !mandate) {
+    importMandate.flagMissing();
+    els.importDialsError.textContent = "Pick what this list is for: M&A or Data sales.";
+    els.importDialsError.classList.remove("hidden");
+    return;
   }
+  els.importDialsImportBtn.disabled = true;
+  els.importDialsCancelBtn.disabled = true;
+  els.importDialsImportBtn.textContent = "Importing...";
+  let out;
+  try {
+    out = await importWizard.run({
+      type: currentType, mandate, buyerId: els.importDialsBuyerSelect.value || null,
+      // sort_order is computed once up front and incremented locally so several new tabs land in file order.
+      sortOrderStart: allLists.filter((l) => l.dial_type === currentType && l.status === "current").length,
+    });
+  } catch (err) {
+    els.importDialsError.textContent = friendlyMsg(err) || "Could not import that CSV.";
+    els.importDialsError.classList.remove("hidden");
+    els.importDialsCancelBtn.disabled = false;
+    els.importDialsImportBtn.disabled = false;
+    els.importDialsImportBtn.textContent = "Import";
+    return;
+  }
+  els.importDialsCancelBtn.disabled = false;
 
-  // Land the user on the LAST tab that was actually created, switching to
-  // Current first if Archived was selected so it's actually visible — even
-  // a partial run (some files failed) still lands on whatever did succeed
-  // rather than leaving the view on wherever it happened to be before.
-  if (lastNewListId) {
+  // Land on the last tab that is still mine (a list sent to someone else is no longer in this account).
+  if (out.lastOwnId) {
     if (currentStatus !== "current") {
       currentStatus = "current";
       els.menuStatusBtn.querySelector(".menu-item-label").textContent = "Current";
       els.menuStatusBtn.dataset.status = "current";
       persistStatus();
     }
-    currentListId = lastNewListId;
+    currentListId = out.lastOwnId;
     persistCurrentListId();
-    await loadLists();
   }
+  if (out.lastId) await loadLists();
 
-  // The selection is always cleared after an attempt, success or not —
-  // re-clicking Import with the same file list would re-import whatever
-  // already succeeded a second time, creating duplicate tabs.
-  selectedImportFiles = [];
+  const failed = out.results.filter((r) => r.error);
+  if (failed.length) {
+    els.importDialsError.textContent = `${failed.length} of ${out.results.length} file(s) not imported: ${failed.map((r) => `${r.file} (${r.error})`).join("; ")}. Re-select just those to try again.`;
+    els.importDialsError.classList.remove("hidden");
+  }
+  // Show what happened (counts, who got it, how long) and let the person close it.
+  importWizard.clear();
+  resetImportResult();
+  els.importDialsImportBtn.parentNode.parentNode.insertBefore(importWizard.renderResult(out), els.importDialsImportBtn.parentNode);
+  els.importDialsImportBtn.classList.add("hidden");
+  els.importDialsCancelBtn.textContent = "Done";
   els.importDialsFileInput.value = "";
   els.importDialsFileName.textContent = "";
-  els.importDialsImportBtn.disabled = true;
-
-  if (failures.length) {
-    els.importDialsError.textContent = `${failures.length} of ${totalAttempted} file(s) failed — ${failures.join("; ")}. Re-select just those to try again.`;
-    els.importDialsError.classList.remove("hidden");
-    els.importDialsImportBtn.disabled = false;
-  } else {
-    els.importDialsModal.classList.add("hidden");
-  }
 });
 
 // ---------------------------------------------------------------------------
@@ -2138,6 +1883,7 @@ function exitSearchMode() {
   renderDialsTable();
 }
 
+document.getElementById("headerSearchBtn")?.addEventListener("click", (e) => { e.stopPropagation(); enterSearchMode(); });
 els.menuSearchBtn.addEventListener("click", (e) => {
   e.stopPropagation();
   closePageHeaderMenu();
@@ -2159,6 +1905,12 @@ els.dialsSearchInput.addEventListener("input", async () => {
 });
 
 els.dialsSearchCloseBtn.addEventListener("click", exitSearchMode);
+// Enter in the search box opens the first match (type, Enter, the card is open)
+els.dialsSearchInput.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || selectMode || !dialSearchQuery.trim() || !visibleDials().length) return;
+  e.preventDefault();
+  openDialModal(0);
+});
 
 els.menuSelectBtn.addEventListener("click", (e) => {
   // Without this, the very same click bubbles up to the document-level
@@ -2654,6 +2406,22 @@ function searchTabName(d) {
   return allLists.find((l) => l.id === d.list_id)?.name || "";
 }
 
+// Dials home (Emails bar + one priority call sheet) — see js/dialsHome.js. The sheet replaces the plain list; leads/admins can
+// switch to the plain list of every company from the page menu, and Search / Select mode always use the plain list.
+let home = null;
+let showAll = false;
+const sheetMode = () => !showAll && !dialSearchQuery.trim() && !selectMode;
+// Open a company's card from a list that is not the one on screen (Follow up now rows): prev/next stay within that set.
+function openCardFrom(set, index) {
+  if (index < 0 || !set[index]) return;
+  currentDialSet = set; currentDialIndex = index; currentDial = set[index]; dialMode = "view";
+  els.dialModalBackdrop.classList.remove("hidden");
+  lockPageScroll();
+  renderDialModal();
+}
+
+const loadFailedHTML = () => `<div class="empty-state dials-load-failed" role="alert"><p>Couldn't load this list. Nothing is lost.</p><button type="button" class="btn secondary" data-reload-dials>Retry</button></div>`;
+els.dialsTableWrap.addEventListener("click", (e) => { if (e.target.closest("[data-reload-dials]")) loadDials(); });
 async function loadDials() {
   if (dialSearchQuery.trim() && (await loadSearchPool())) {
     renderDialsTable();
@@ -2668,19 +2436,20 @@ async function loadDials() {
   // leaving the previous list's now-stale rows up, or a blank area, while
   // this one loads — replaced by the real render (or an empty-state
   // message, or the offline-cache fallback below) as soon as it resolves.
-  els.dialsTableWrap.innerHTML = skeletonListHtml({ columnWidths: DIALS_SKELETON_COLUMN_WIDTHS });
+  els.dialsTableWrap.innerHTML = home && sheetMode() ? skeletonSheetHtml() : skeletonListHtml({ columnWidths: DIALS_SKELETON_COLUMN_WIDTHS });
   const cacheKey = "dials_" + currentListId;
   const { data, error } = await supabase.from("dials").select("*").eq("list_id", currentListId);
   if (error) {
-    if (!isNetworkError(error)) return showError(els.errorBox, error);
+    if (!isNetworkError(error)) { dials = []; dialsLoadFailed = true; renderDialsTable(); return; } // a retry state, never "all caught up"
     const cached = cacheGet(cacheKey);
-    if (!cached) return showOfflineNotice(false);
+    if (!cached) { dialsLoadFailed = true; renderDialsTable(); return hideOfflineNotice(); }
     dials = cached;
     showOfflineNotice(true);
     renderDialsTable();
     return;
   }
   hideOfflineNotice();
+  dialsLoadFailed = false;
   // Alphabetical A-Z by name (case/locale-insensitive) rather than
   // import/creation order.
   dials = (data || []).slice().sort((a, b) => (a.full_name || "").localeCompare(b.full_name || "", undefined, { sensitivity: "base" }));
@@ -2728,12 +2497,21 @@ function updateProspectCount(count) {
     els.dialsProspectCount.textContent = `${n} prospect${n === 1 ? "" : "s"} selected`;
     return;
   }
-  els.dialsProspectCount.textContent = `${count} prospect${count === 1 ? "" : "s"} displayed`;
+  els.dialsProspectCount.textContent = "";
 }
 
 function renderDialsTable() {
+  home?.refreshEmails();
+  const sc = document.getElementById("dialsSearchCount");
+  if (sc) { const q = dialSearchQuery.trim(); sc.classList.toggle("hidden", !q); if (q) { const n = visibleDials().length; sc.textContent = n === 1 ? "1 match" : `${n} matches`; } }
+  if (dialsLoadFailed && currentListId) { els.dialsTableWrap.innerHTML = loadFailedHTML(); updateProspectCount(0); return; }
+  if (home && sheetMode()) {
+    home.renderSheet(!currentListId ? (simpleUi ? "No lists yet. Your team lead will add one." : "Nothing to call yet.")
+      : dials.length === 0 ? (simpleUi ? "No companies in this list yet." : `No dials in this list yet — use the arrow next to "Dials" and tap "Add new".`) : "You're all caught up.");
+    return;
+  }
   if (!currentListId) {
-    els.dialsTableWrap.innerHTML = `<div class="empty-state">No lists yet for this category — tap + next to the tabs to create one.</div>`;
+    els.dialsTableWrap.innerHTML = `<div class="empty-state">${simpleUi ? "No lists yet. Your team lead will add one." : "Nothing to call yet."}</div>`;
     updateProspectCount(0);
     return;
   }
@@ -2779,12 +2557,12 @@ function renderDialsTable() {
         ${visible
           .map(
             (d, i) => `
-          <tr class="clickable-row" data-index="${i}" style="background:${statusInfo(d.contact_status).bg};">
+          <tr class="clickable-row" role="button" tabindex="0" data-index="${i}" style="background:${statusInfo(d.contact_status).bg};">
             ${selectMode ? `<td>${selectCircleHTML(d)}</td>` : ""}
-            <td data-label="Name">${escapeHtml(dialDisplayName(d))}</td>
+            <td data-label="Name">${escapeHtml(dialDisplayName(d))}${showAll ? seqBadgeHTML(d) : ""}</td>
             <td class="muted" data-label="Company">${escapeHtml(d.company_name || "—")}${searchPoolActive ? ` <span class="search-tab-tag">${escapeHtml(searchTabName(d))}</span>` : ""}</td>
             <td class="muted" data-label="Location">${escapeHtml(dialLocation(d))}</td>
-            <td class="muted" data-label="Phone">${escapeHtml(d.mobile_phone || "—")}</td>
+            <td class="muted" data-label="Phone">${escapeHtml(d.mobile_phone || d.company_phone || "—")}</td>
             <td class="muted" data-label="Email">${escapeHtml(d.email || "—")}</td>
           </tr>`
           )
@@ -2800,9 +2578,9 @@ function renderDialsTable() {
       ${visible
         .map(
           (d, i) => `
-        <div class="mobile-card clickable-row" data-index="${i}" style="background:${statusInfo(d.contact_status).bg}; border-color:${statusInfo(d.contact_status).border};">
+        <div class="mobile-card clickable-row" role="button" tabindex="0" data-index="${i}" style="background:${statusInfo(d.contact_status).bg}; border-color:${statusInfo(d.contact_status).border};">
           <div class="mc-main">
-            <div class="mc-name">${escapeHtml(dialDisplayName(d))}</div>
+            <div class="mc-name">${escapeHtml(dialDisplayName(d))}${showAll ? seqBadgeHTML(d) : ""}</div>
             <div class="mc-sub">${escapeHtml(dialCompanyAndLocation(d))}${searchPoolActive ? ` <span class="search-tab-tag">${escapeHtml(searchTabName(d))}</span>` : ""}</div>
           </div>
           ${
@@ -2840,6 +2618,12 @@ function renderDialsTable() {
         return;
       }
       openDialModal(idx);
+    });
+    // keyboard: Enter / Space on a focused row opens it, like the rows on the main sheet
+    row.addEventListener("keydown", (e) => {
+      if (e.target !== row || (e.key !== "Enter" && e.key !== " ")) return;
+      e.preventDefault();
+      row.click();
     });
   });
   if (!selectMode) {
@@ -2899,10 +2683,23 @@ function buildDialViewHTML(dial) {
 }
 
 // ---------------------------------------------------------------------------
+// Outcome lists used by the call bar's one-tap chips after hangup (js/callSession.js). The card itself uses the status pill, as on live.
+// ---------------------------------------------------------------------------
+const simpleUi = !isAdmin && !isTeamLead; // interns (and independent leads): fewer empty-state hints / menu items (not the card)
+const OUTCOME_CHIPS = [["callback_interested", "Talked – interested"], ["busy_callback", "Call back"], ["no_response", "No answer"], ["not_interested", "Not interested"], ["unable_to_contact", "Wrong / dead number"], ["intro_call_scheduled", "Intro call booked"]];
+const OUTCOMES = [
+  { status: "callback_interested", label: "Talked – interested", callback: true },
+  { status: "busy_callback", label: "Call back", callback: true },
+  { status: "no_response", label: "No answer" },
+  { status: "not_interested", label: "Not interested" },
+  { status: "unable_to_contact", label: "Wrong / dead number" },
+];
+// ---------------------------------------------------------------------------
 // Callback time (dials.callback_at): a button under Call notes that opens a calendar + time picker. A set callback
 // shows under "Callbacks for today" on Profile, as a banner at the top of the app, and as a push reminder 5 minutes
 // before (server-side run_callback_reminders()). Tapping any of those opens this dial.
 // ---------------------------------------------------------------------------
+const CALLBACK_STATUSES = ["busy_callback", "callback_interested"];
 function callbackLabel(iso) {
   const d = new Date(iso);
   const day = d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
@@ -2916,8 +2713,9 @@ function buildCallbackHTML(dial) {
       <div class="rf-label">Callback</div>
       <div class="callback-field">
         ${set ? `<span class="callback-field-time">${escapeHtml(callbackLabel(dial.callback_at))}</span>` : ""}
+        ${set && dial.callback_defaulted ? `<span class="help-text">(default time)</span>` : ""}
         <button type="button" class="btn secondary" id="callbackSetBtn">${set ? "Change" : "Pick a callback time"}</button>
-        ${set ? `<button type="button" class="btn secondary" id="callbackClearBtn">Clear</button>` : ""}
+        ${set && !CALLBACK_STATUSES.includes(dial.contact_status) ? `<button type="button" class="btn secondary" id="callbackClearBtn">Clear</button>` : ""}
       </div>
     </div>`;
 }
@@ -2925,24 +2723,30 @@ async function saveCallback(dial, iso) {
   const patch = iso ? { callback_at: iso, callback_user_id: profile.id, callback_reminded_at: null } : { callback_at: null, callback_user_id: null, callback_reminded_at: null };
   const { error } = await supabase.from("dials").update(patch).eq("id", dial.id);
   if (error) throw error;
+  patch.callback_defaulted = false; // a time chosen by hand (the trigger records the same)
   Object.assign(dial, patch);
   if (currentDial?.id === dial.id) Object.assign(currentDial, patch);
   const idx = dials.findIndex((d) => d.id === dial.id);
   if (idx !== -1) Object.assign(dials[idx], patch);
   window.dispatchEvent(new Event("callbacks-changed")); // refreshes the top-of-app banners and Profile's list
 }
-function openCallbackModal(dial) {
+function openCallbackModal(dial, { after } = {}) {
   const base = dial.callback_at ? new Date(dial.callback_at) : new Date(Date.now() + 60 * 60 * 1000);
   const pad = (n) => String(n).padStart(2, "0");
   els.callbackDateInput.value = `${base.getFullYear()}-${pad(base.getMonth() + 1)}-${pad(base.getDate())}`;
   els.callbackTimeInput.value = `${pad(base.getHours())}:${pad(Math.round(base.getMinutes() / 5) * 5 % 60)}`;
   els.callbackTimeError.classList.add("hidden");
+  const help = document.getElementById("callbackTimeHelp");
+  if (help) help.textContent = dial.callback_defaulted
+    ? "A reminder is already set for this time (the next business morning). Change it if they asked for a different time, or just press Save. Your own local time."
+    : "Pick when to call them back. It shows on your call sheet, and you get a reminder 5 minutes before. Your own local time.";
   els.callbackTimeModal.classList.remove("hidden");
   const close = () => {
     els.callbackTimeModal.classList.add("hidden");
     els.callbackTimeSaveBtn.removeEventListener("click", onSave);
-    els.callbackTimeCancelBtn.removeEventListener("click", close);
+    els.callbackTimeCancelBtn.removeEventListener("click", onCancel);
   };
+  const onCancel = () => { close(); if (after) after(); };
   const onSave = async () => {
     const date = els.callbackDateInput.value, time = els.callbackTimeInput.value;
     if (!date || !time) {
@@ -2956,7 +2760,7 @@ function openCallbackModal(dial) {
     try {
       await saveCallback(dial, when.toISOString());
       close();
-      renderDialModal();
+      if (after) await after(); else renderDialModal();
     } catch (err) {
       els.callbackTimeError.textContent = err?.message || String(err);
       els.callbackTimeError.classList.remove("hidden");
@@ -2965,7 +2769,7 @@ function openCallbackModal(dial) {
     }
   };
   els.callbackTimeSaveBtn.addEventListener("click", onSave);
-  els.callbackTimeCancelBtn.addEventListener("click", close);
+  els.callbackTimeCancelBtn.addEventListener("click", onCancel);
 }
 document.addEventListener("click", async (e) => {
   const setBtn = e.target.closest?.("#callbackSetBtn");
@@ -2986,8 +2790,7 @@ function buildDialEditHTML(dial) {
       <div>
         <label for="d_state">State</label>
         <select id="d_state">
-          <option value="">Select a state...</option>
-          ${stateOptionsHtml(dial.state)}
+          ${stateOptionsHTML(dial.state)}
         </select>
       </div>
     </div>
@@ -3016,6 +2819,7 @@ function collectDialFormData() {
   const data = {
     full_name: document.getElementById("d_full_name").value.trim() || null,
     city: document.getElementById("d_city").value.trim() || null,
+    // the select always carries the stored value (code mapped to its name, or an unmatched value as its own option), so null only means "cleared on purpose"
     state: document.getElementById("d_state").value || null,
     email: document.getElementById("d_email").value.trim() || null,
     mobile_phone: document.getElementById("d_mobile_phone").value.trim() || null,
@@ -3071,6 +2875,7 @@ function renderDialModal() {
       <div class="dial-modal-header-main">
         <h2>${escapeHtml(isCreate ? "New dial" : dialDisplayName(currentDial))}</h2>
         ${subtitleHTML ? `<div class="dial-modal-subtitle">${subtitleHTML}</div>` : ""}
+        ${isViewingExisting ? seqPanelHTML(currentDial) : ""}
       </div>
       <div class="dial-modal-header-right">
         <div class="dial-modal-header-actions">
@@ -3079,7 +2884,7 @@ function renderDialModal() {
               ? `
           <div class="dial-status-dropdown">
             <button type="button" class="dial-status-btn" id="dialStatusBtn"
-              style="background:${statusInfo(dial.contact_status).bg}; border-color:${statusInfo(dial.contact_status).border};">${escapeHtml(statusInfo(dial.contact_status).label)}</button>
+              style="background:${statusInfo(dial.contact_status).bg}; border-color:${statusInfo(dial.contact_status).border};" aria-label="Status: ${escapeHtml(statusInfo(dial.contact_status).label)}. Change" title="Change status">${escapeHtml(statusInfo(dial.contact_status).label)}</button>
             <div class="dial-status-menu hidden" id="dialStatusMenu">
               ${CONTACT_STATUSES.map(
                 (s) => `
@@ -3118,6 +2923,14 @@ function renderDialModal() {
   `;
   document.getElementById("dialModalClose").addEventListener("click", closeDialModal);
   if (isViewingExisting) {
+    wireSeqPanel(currentDial, (d) => {
+      const i = dials.findIndex((x) => x.id === d.id);
+      if (i >= 0) Object.assign(dials[i], { seq_state: d.seq_state, seq_stop_reason: d.seq_stop_reason });
+      renderDialModal();
+      renderDialsTable();
+    });
+  }
+  if (isViewingExisting) {
     if (showScheduleIntroBtn) {
       document.getElementById("scheduleIntroCallFromDialBtn").addEventListener("click", () => handleScheduleIntroCallFromDial(currentDial));
     }
@@ -3140,10 +2953,21 @@ function renderDialModal() {
     statusMenu.querySelectorAll(".dial-status-option").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const value = btn.dataset.value;
+        // Kept fixes: "Intro call booked" is refused (before anything is saved) while the dial lacks what a client needs, and the
+        // dial's previous status + callback time are remembered so backing out of the time step puts them back.
+        if (value === "intro_call_scheduled" && currentDial.contact_status !== "intro_call_scheduled" && introInfoMissing(currentDial)) { statusMenu.classList.add("hidden"); return; }
+        introRevert = value === "intro_call_scheduled" && currentDial.contact_status !== "intro_call_scheduled" ? snapIntro(currentDial) : null;
         const target = autodialTarget(value); // decided before the save so the right "next" dial is used
         if (target) primeAudio(); // unlock call audio inside this tap
         const saved = await updateDialStatus(value);
-        if (saved && target) runAutodial(target);
+        if (!saved) { // kept fix: a failed save says so in plain words and nothing looks changed
+          statusMenu.classList.add("hidden");
+          const why = els.dialModalError.textContent;
+          els.dialModalError.textContent = `The outcome was not saved. Nothing changed, so pick it again.${why ? ` (${friendlyMsg(why).replace(/\s*(and )?press Retry\.?/i, "")})` : ""}`;
+          els.dialModalError.classList.remove("hidden");
+          return;
+        }
+        if (target) runAutodial(target);
       });
     });
   }
@@ -3159,7 +2983,7 @@ function renderDialModal() {
   if (dialMode === "edit" || isCreate) {
     els.dialModalActions.innerHTML = `
       <button type="button" class="btn" id="dialSaveBtn">Save</button>
-      <button type="button" class="btn secondary" id="dialCancelBtn">Cancel</button>
+      <button type="button" class="btn secondary" id="dialCancelBtn" data-esc-close>Cancel</button>
       ${!isCreate ? `<button type="button" class="btn danger" id="dialDeleteBtn" style="margin-left:auto;">Delete</button>` : ""}
     `;
   } else {
@@ -3181,7 +3005,10 @@ function renderDialModal() {
     document.getElementById("dialCancelBtn").addEventListener("click", closeDialModal);
   } else if (dialMode === "edit") {
     document.getElementById("dialSaveBtn").addEventListener("click", handleEditDialSave);
+    // Esc presses this button (data-esc-close), so Esc in the edit form leaves only the form, and asks first when something was typed
+    editBaseline = JSON.stringify(collectDialFormData());
     document.getElementById("dialCancelBtn").addEventListener("click", () => {
+      if (JSON.stringify(collectDialFormData()) !== editBaseline && !window.confirm("Discard your changes to this company?")) return;
       dialMode = "view";
       renderDialModal();
     });
@@ -3203,8 +3030,24 @@ async function handleCreateDialSave() {
   await loadDials();
 }
 
+let editBaseline = "";
+// Saves only the fields this person changed, and refuses when another tab or device changed one of those same fields since this
+// card was opened (the old save wrote all eleven fields back, so a stale tab silently undid the other tab's edit).
 async function handleEditDialSave() {
-  const data = collectDialFormData();
+  const all = collectDialFormData();
+  const same = (a, b) => (a ?? null) === (b ?? null);
+  const data = {};
+  for (const k of Object.keys(all)) if (!same(all[k], currentDial[k])) data[k] = all[k];
+  if (!Object.keys(data).length) { dialMode = "view"; renderDialModal(); return; }
+  const { data: fresh } = await supabase.from("dials").select(Object.keys(data).join(",")).eq("id", currentDial.id).maybeSingle();
+  if (fresh) {
+    const clash = Object.keys(data).filter((k) => !same(fresh[k], currentDial[k]));
+    if (clash.length) {
+      els.dialModalError.textContent = "This company was changed on another screen while you were editing. Cancel, then open it again to see the latest, and make your change again.";
+      els.dialModalError.classList.remove("hidden");
+      return;
+    }
+  }
   // An imported number flagged "(Unsure)" (see rowsToDials) was never
   // confirmed as a mobile — changing the mobile number here is the user
   // stating what it is, so it goes back to the normal "(Mobile)" label.
@@ -3215,14 +3058,9 @@ async function handleEditDialSave() {
   // See syncTodaysCallLogSnapshot's comment — these are the same snapshot
   // fields autoMarkContacted() captures, kept in sync if they're corrected
   // through the edit form later the same day a call was already logged.
-  await syncTodaysCallLogSnapshot({
-    company_name: data.company_name,
-    contact_name: data.full_name,
-    website: data.website,
-    city: data.city,
-    state: data.state,
-    industry: data.industry,
-  });
+  const snap = {};
+  for (const [col, key] of [["company_name", "company_name"], ["contact_name", "full_name"], ["website", "website"], ["city", "city"], ["state", "state"], ["industry", "industry"]]) if (key in data) snap[col] = data[key];
+  if (Object.keys(snap).length) await syncTodaysCallLogSnapshot(snap);
   dialMode = "view";
   renderDialModal();
   await loadDials();
@@ -3255,7 +3093,17 @@ async function updateDialStatus(newStatus) {
       .select("id", { count: "exact", head: true })
       .eq("dial_id", currentDial.id);
     if (historyError) return showError(els.dialModalError, historyError);
-    if (!count) {
+    // Live counts a contact only when the company has no call history at all. A later-day sequence call by the dial's owner
+    // is a new contact too: no row from this user today -> record one (autoMarkContacted writes the row and today's date).
+    let needsContact = !count;
+    if (count && currentDial.created_by === profile.id) {
+      const { startIso, endIso } = localDayBoundsIso(todayDateStr());
+      const { count: todayCount, error: tErr } = await supabase.from("call_status_changes").select("id", { count: "exact", head: true })
+        .eq("dial_id", currentDial.id).eq("user_id", profile.id).gte("changed_at", startIso).lt("changed_at", endIso);
+      if (tErr) return showError(els.dialModalError, tErr);
+      needsContact = !todayCount;
+    }
+    if (needsContact) {
       const method = currentDial.mobile_phone ? "mobile" : currentDial.company_phone ? "company" : currentDial.email ? "email" : "mobile";
       await autoMarkContacted(currentDial, method);
     }
@@ -3266,9 +3114,28 @@ async function updateDialStatus(newStatus) {
   // renderDialModal's showScheduleIntroBtn and the success path in
   // openIntroCallTimeConfirmModal, which is what sets this flag true.
   const wasAlreadyIntroScheduled = currentDial.contact_status === "intro_call_scheduled";
+  // A pending call task for this company is finished by the outcome. Done BEFORE the status update: a final status stops the
+  // sequence, which would cancel the task before its outcome was recorded.
+  const pendingTask = newStatus !== "uncontacted" ? home?.callTaskFor(currentDial.id) : null;
+  let taskClosed = null;
+  if (pendingTask) {
+    const outcome = { no_response: "no_answer", unable_to_contact: "no_answer", busy_callback: "busy_callback", callback_interested: "talked_callback", not_interested: "not_interested", intro_call_scheduled: "intro_booked" }[newStatus] || newStatus;
+    const { error: taskErr } = await supabase.rpc("complete_sequence_task", { p_task_id: pendingTask.id, p_outcome: outcome, p_note: null, p_skip: false });
+    if (taskErr) { console.error("complete_sequence_task failed", taskErr); showToast("The follow-up task could not be closed. Refresh and check the task list.", "bad"); } else { home.taskDone(pendingTask.id); taskClosed = pendingTask.id; }
+  }
   const data = { contact_status: newStatus };
-  const { error } = await supabase.from("dials").update(data).eq("id", currentDial.id);
-  if (error) return showError(els.dialModalError, error);
+  // The weekly survey's "Owners talked to" counts dials by called_today_date: stamp it when the outcome means an owner was reached
+  // (also set by the dials_called_today trigger, 20261126b_called_today.sql).
+  if (["not_interested", "callback_interested", "busy_callback", "intro_call_scheduled"].includes(newStatus)) data.called_today_date = todayDateStr();
+  // The DB trigger dials_default_callback gives a callback status a default time (next business morning) and clears it when the
+  // status leaves the callback categories; read the result back so the card and the time picker show what is saved.
+  const { data: savedRows, error } = await supabase.from("dials").update(data).eq("id", currentDial.id).select("callback_at, callback_user_id, callback_defaulted");
+  if (error) {
+    // The task was closed just before the status update; if the update failed, put the task back so the call isn't lost.
+    if (taskClosed) { await supabase.rpc("reopen_sequence_task", { p_task_id: taskClosed }); home?.refreshFollowups(); }
+    return showError(els.dialModalError, error);
+  }
+  if (savedRows?.[0]) Object.assign(data, savedRows[0]);
   Object.assign(currentDial, data);
   const updatedDialId = currentDial.id;
   if (newStatus === "intro_call_scheduled" && !wasAlreadyIntroScheduled) {
@@ -3300,7 +3167,7 @@ async function updateDialStatus(newStatus) {
   // earlier day or was logged by someone else (a team lead re-categorizing an
   // intern's dial) — otherwise the buyer reports keep the old category for it.
   const { error: syncErr } = await supabase.rpc("sync_latest_call_status", { p_dial_id: currentDial.id, p_status: newStatus });
-  if (syncErr) console.error("sync_latest_call_status failed", syncErr);
+  if (syncErr) { console.error("sync_latest_call_status failed", syncErr); showToast("The outcome was saved, but the call log did not update. Reports may be off until you retry.", "bad"); }
 
   renderDialModal();
   renderDialsTable();
@@ -3308,31 +3175,61 @@ async function updateDialStatus(newStatus) {
 }
 
 // ---------------------------------------------------------------------------
-// Autodial (setting in Dials > Advanced, js/autodial.js): the moment a category is chosen, jump to the
-// next "uncontacted" (white) dial in the list being worked — skipping any with no phone number —
-// and start the call to its first listed number (mobile, else company). Not for "Accepted intro
-// call" (the form may still be open) or "Uncontacted", and not while a call is still in progress.
+// Autodial (setting in Dials > Advanced, js/autodial.js). The moment an outcome is chosen it:
+//  1. calls a MOBILE twice in a row: "No answer" on the first try rings the same mobile once more before moving on;
+//  2. opens the card of the company it is about to call;
+//  3. works down the call sheet in its own order (Past due, Due today, Not called yet) and dials the number the
+//     sequence step asks for: a "Call" step = the owner's mobile, a "Call company line" step = the office (each falls
+//     back to the other number when one is missing). A company with no step due yet starts with its mobile.
+// Never after "Accepted intro call" (the booking form is open) or a callback outcome (the time is picked first),
+// and never while a call is still in progress.
 // ---------------------------------------------------------------------------
+let autoCall = null; // { dialId, method, phone, attempt }: the last call placed, and how many times in a row (see placeCall)
+
+function sequenceNumber(d, kind) {
+  const mobile = d.mobile_phone ? { phone: d.mobile_phone, method: "mobile" } : null;
+  const office = d.company_phone ? { phone: d.company_phone, method: "company" } : null;
+  return kind === "call_company" ? office || mobile : mobile || office;
+}
+
 function autodialTarget(newStatus) {
   if (!profile.autodial_enabled || !currentDial || dialMode !== "view") return null;
   if (newStatus === "intro_call_scheduled" || newStatus === "uncontacted" || isCallActive()) return null;
+  if (newStatus === "no_response" && autoCall?.dialId === currentDial.id && autoCall.method === "mobile" && autoCall.attempt === 1)
+    return { dial: currentDial, number: { phone: autoCall.phone, method: "mobile" }, attempt: 2 };
+  return nextCallTarget(currentDial.id);
+}
+
+// The next company to call, skipping `skipId` (the one just finished).
+function nextCallTarget(skipId) {
+  if (home && sheetMode()) {
+    const x = home.callQueue().find((q) => q.d.id !== skipId && sequenceNumber(q.d, q.kind));
+    return x ? { dial: x.d, number: sequenceNumber(x.d, x.kind), attempt: 1 } : { none: true };
+  }
+  // "Show all companies" view (leads/admins): the next uncontacted company below this one, wrapping around.
   const list = visibleDials();
-  const i = list.findIndex((d) => d.id === currentDial.id);
-  const after = i >= 0 ? [...list.slice(i + 1), ...list.slice(0, i)] : list; // then wrap around
-  const next = after.find((d) => (d.contact_status || "uncontacted") === "uncontacted" && (d.mobile_phone || d.company_phone));
-  return next ? { dial: next } : { none: true };
+  const i = list.findIndex((d) => d.id === skipId);
+  const after = i >= 0 ? [...list.slice(i + 1), ...list.slice(0, i)] : list;
+  const next = after.find((d) => d.id !== skipId && (d.contact_status || "uncontacted") === "uncontacted" && (d.mobile_phone || d.company_phone));
+  return next ? { dial: next, number: sequenceNumber(next, "call"), attempt: 1 } : { none: true };
+}
+
+// "Next company" in the call bar: same order and same numbers, whether or not Autodial is on.
+function nextCompanyTarget() {
+  return currentDial ? nextCallTarget(currentDial.id) : null;
 }
 
 function runAutodial(target) {
   if (target.none) {
-    showNotice("There are no more uncontacted dials with a phone number in this list.", { title: "Autodial" });
+    showNotice("Nothing more is due. Check Callbacks, or pick another list.", { title: "Autodial" });
     return;
   }
-  const d = target.dial;
-  const idx = visibleDials().findIndex((x) => x.id === d.id);
-  if (idx < 0) return;
-  openDialModal(idx);
-  placeCall(d, d.mobile_phone || d.company_phone, d.mobile_phone ? "mobile" : "company");
+  const d = target.dial, num = target.number || sequenceNumber(d, home?.callTaskFor(d.id)?.kind);
+  if (!num) return;
+  const set = visibleDials(), idx = set.findIndex((x) => x.id === d.id);
+  if (idx >= 0) openCardFrom(set, idx); else openCardFrom([d], 0); // a follow-up from another tab is not in this list's array
+  if (target.attempt === 2) showToast("No answer. Calling the mobile a second time.");
+  placeCall(d, num.phone, num.method);
 }
 
 function handleDeleteDial() {
@@ -3363,6 +3260,7 @@ async function closeDialModal() {
   await flushCallNotes();
   els.dialModalBackdrop.classList.add("hidden");
   unlockPageScroll();
+  home?.refreshFollowups();
 }
 
 // Opens the "New dial" popup — used by the "Add new" item in the page-header
@@ -3555,6 +3453,17 @@ function getMissingDialClientFields(dial) {
 // call attached. Calendly itself is pre-filled straight from the dial's own
 // name/email (see the `prefill` opt) rather than from a client row that
 // doesn't exist yet.
+// Before "Intro call booked" is saved: a dial missing what a client needs is not flipped to Accepted. Returns true when it is blocked, after
+// saying what is missing, with a button that opens the edit form right away.
+function introInfoMissing(dial) {
+  if (isQuestionnaireDial(dial)) return false;
+  const { missing, labels } = getMissingDialClientFields(dial);
+  if (!missing.length) return false;
+  els.requiredPopupText.textContent = `Please fill out the missing information on this dial before booking an intro call: ${labels.join(", ")}. The outcome was not changed.`;
+  els.requiredPopupFill?.classList.remove("hidden");
+  els.requiredPopup.classList.remove("hidden");
+  return true;
+}
 async function handleScheduleIntroCallFromDial(dial) {
   if (isQuestionnaireDial(dial)) {
     openQuestionnaireIntroPopup(dial);
@@ -3572,7 +3481,7 @@ async function handleScheduleIntroCallFromDial(dial) {
   // the outreach call itself, so there's nothing to book (see
   // openCompletedIntroReportModal below).
   const canReportDuringOutreach = profile.role === "team_lead" || profile.role === "admin" || profile.role === "independent_lead";
-  els.introCallPopupBody.innerHTML = buildIntroCallFormHTML({ allowCompletedDuringOutreach: canReportDuringOutreach });
+  els.introCallPopupBody.innerHTML = buildIntroCallFormHTML({ allowCompletedDuringOutreach: canReportDuringOutreach, allowManual: true });
   els.introCallPopup.classList.remove("hidden");
   wireIntroCallForm(els.introCallPopupBody, {
     profile,
@@ -3580,6 +3489,11 @@ async function handleScheduleIntroCallFromDial(dial) {
     onCalendlyClosed: async () => {
       els.introCallPopup.classList.add("hidden");
       openIntroCallTimeConfirmModal(dial);
+    },
+    // Calendly not set up, or the time was agreed on the phone: enter it by hand (same confirm step, same records).
+    onManual: () => {
+      els.introCallPopup.classList.add("hidden");
+      openIntroCallTimeConfirmModal(dial, { manualIntro: true });
     },
     onCompletedDuringOutreach: () => {
       els.introCallPopup.classList.add("hidden");
@@ -3705,9 +3619,8 @@ async function createClientRecordFromDial(dial) {
 // client record itself finally gets created (see createClientFromDial),
 // bundled together with logging that client's very first Timeline entry, in
 // one step. Nothing about this client exists in the database until this
-// modal is actually confirmed. No cancel option — the booking is already
-// made in Calendly regardless, so backing out here (there's nothing to
-// "undo") just means reopening this dial's "Schedule intro call" again later
+// modal is actually confirmed. Cancel / Esc puts the dial back to its status from before the tap. The booking is already
+// made in Calendly regardless, so reopening this dial's "Schedule intro call" again later
 // to finish recording it.
 // Guards #introCallTimeConfirmBtn against accumulating more than one live
 // click listener if this modal is ever opened again before a previous
@@ -3717,8 +3630,31 @@ async function createClientRecordFromDial(dial) {
 // on Confirm re-runs every still-attached one, each independently creating
 // its own client + intro_call event for what was really only one booking.
 let introCallTimeConfirmCleanup = null;
+let introRevert = null; // { id, status, callback_*}: the dial's status AND callback time before "Intro call booked" was tapped (the status flip clears the callback)
+function snapIntro(dial) {
+  return { id: dial.id, status: dial.contact_status || "uncontacted", callback_at: dial.callback_at || null, callback_user_id: dial.callback_user_id || null, callback_defaulted: dial.callback_defaulted ?? null };
+}
 
-function openIntroCallTimeConfirmModal(dial, { onConfirmed } = {}) {
+// "Intro call booked" was tapped but no time was saved (time step cancelled, or the chooser closed): put the dial back to what it was.
+// The dials_intro_booked trigger removes the placeholder client when the status leaves "Accepted intro call".
+async function revertIntroStatus(dialArg) {
+  const back = introRevert;
+  introRevert = null;
+  const dial = dialArg || (back && (dials.find((d) => d.id === back.id) || (currentDial?.id === back.id ? currentDial : null)));
+  if (!back || !dial || back.id !== dial.id || dial.contact_status !== "intro_call_scheduled") return;
+  // restore the promised callback time in the same update (the status flip had cleared it, and a time was agreed with the owner)
+  const restore = { contact_status: back.status };
+  if (back.callback_at) Object.assign(restore, { callback_at: back.callback_at, callback_user_id: back.callback_user_id, callback_defaulted: back.callback_defaulted ?? false });
+  const { error } = await supabase.from("dials").update(restore).eq("id", dial.id);
+  if (error) return showToast("The status could not be set back. Change it from the outcome buttons.", "bad");
+  const idx = dials.findIndex((d) => d.id === dial.id);
+  for (const target of [dial, idx !== -1 ? dials[idx] : null, currentDial?.id === dial.id ? currentDial : null]) if (target) Object.assign(target, restore);
+  renderDialModal(); renderDialsTable();
+  window.dispatchEvent(new Event("callbacks-changed"));
+  showToast("No time was saved, so the intro call is not booked.");
+}
+
+function openIntroCallTimeConfirmModal(dial, { onConfirmed, manualIntro = false } = {}) {
   introCallTimeConfirmCleanup?.();
   introCallTimeConfirmCleanup = null;
 
@@ -3729,12 +3665,27 @@ function openIntroCallTimeConfirmModal(dial, { onConfirmed } = {}) {
   const errEl = els.introCallTimeError;
   const confirmBtn = els.introCallTimeConfirmBtn;
 
+  // No date is pre-filled (a default of "today" is how calls ended up backdated): the rep must pick the real day. Past days are
+  // refused unless "This call already happened" is ticked.
   const today = new Date();
   today.setMinutes(today.getMinutes() - today.getTimezoneOffset());
-  dateInput.value = today.toISOString().slice(0, 10);
-  timeSelect.innerHTML = timeOptionsHTML("", { includeNoTime: false });
+  dateInput.min = today.toISOString().slice(0, 10);
+  dateInput.value = "";
+  // Prefill what we already know: a callback time the owner agreed to (only when it is still ahead). The rep confirms or changes it.
+  let guess = "";
+  const cbAt = introRevert?.id === dial.id && introRevert.callback_at ? introRevert.callback_at : dial.callback_at;   // captured before the status flip cleared it
+  if (cbAt && Date.parse(cbAt) > Date.now()) {
+    const cb = new Date(cbAt), pad2 = (n) => String(n).padStart(2, "0");
+    const mins = Math.round((cb.getHours() * 60 + cb.getMinutes()) / 30) * 30;
+    if (mins >= 7 * 60 && mins <= 19 * 60) { dateInput.value = `${cb.getFullYear()}-${pad2(cb.getMonth() + 1)}-${pad2(cb.getDate())}`; guess = `${pad2(Math.floor(mins / 60))}:${pad2(mins % 60)}`; }
+  }
+  const pastOk = document.getElementById("introCallPastOk");
+  if (pastOk) { pastOk.checked = false; pastOk.onchange = () => { dateInput.min = pastOk.checked ? "" : today.toISOString().slice(0, 10); }; }
+  timeSelect.innerHTML = timeOptionsHTML(guess, { includeNoTime: false });
   tzSelect.innerHTML = timezoneOptionsHTML(defaultTimezone());
   errEl.classList.add("hidden");
+  const prefillNote = document.getElementById("introCallPrefillNote");
+  if (prefillNote) prefillNote.classList.toggle("hidden", !guess);
 
   modal.classList.remove("hidden");
 
@@ -3754,10 +3705,17 @@ function openIntroCallTimeConfirmModal(dial, { onConfirmed } = {}) {
       errEl.classList.remove("hidden");
       return;
     }
+    const eventDateIso = zonedTimeToUtcIso(val, time, timezone);
+    const allowPast = !!pastOk?.checked;
+    if (!allowPast && new Date(eventDateIso).getTime() < Date.now() - 5 * 60 * 1000) {
+      errEl.textContent = "That time has already passed. If the call already happened, tick \"This call already happened\".";
+      errEl.classList.remove("hidden");
+      return;
+    }
     // Questionnaire flow (see openQuestionnaireIntroPopup): just hand the
     // chosen time back — the client is created later, from that popup.
     if (onConfirmed) {
-      onConfirmed({ val, time, timezone, eventDate: zonedTimeToUtcIso(val, time, timezone) });
+      onConfirmed({ val, time, timezone, eventDate: eventDateIso, pastOk: allowPast });
       cleanup();
       return;
     }
@@ -3767,13 +3725,11 @@ function openIntroCallTimeConfirmModal(dial, { onConfirmed } = {}) {
       if (!createdClient) {
         createdClient = await createClientFromDial(dial);
       }
-      const eventDate = zonedTimeToUtcIso(val, time, timezone);
-      const { error } = await supabase.from("client_events").insert({
-        client_id: createdClient.id,
-        event_type: "intro_call",
-        event_date: eventDate,
-        details: { via: "calendly", time, timezone },
-        created_by: profile.id,
+      // Updates the pending intro event the status change already created (or adds one); the database writes the Profile
+      // "Intro calls" credit and notifies the team. One event per client, never a second.
+      const { error } = await supabase.rpc("set_intro_call_time", {
+        p_client_id: createdClient.id, p_dial_id: dial.id, p_event_date: eventDateIso, p_time: time, p_timezone: timezone,
+        p_via: manualIntro ? "manual" : "calendly", p_past_ok: allowPast,
       });
       if (error) throw error;
     } catch (err) {
@@ -3795,9 +3751,23 @@ function openIntroCallTimeConfirmModal(dial, { onConfirmed } = {}) {
   const cleanup = () => {
     modal.classList.add("hidden");
     confirmBtn.removeEventListener("click", onConfirmClick);
+    cancelBtn?.removeEventListener("click", onCancel);
+    modal.removeEventListener("click", onBackdrop);
+    document.removeEventListener("keydown", onKey);
     introCallTimeConfirmCleanup = null;
   };
+  // Cancel / Esc / tap outside: nothing was saved, so the dial goes back to what it was before "Intro call booked" was tapped.
+  const onCancel = async () => {
+    cleanup();
+    if (!createdClient && !onConfirmed) await revertIntroStatus(dial);
+  };
+  const onBackdrop = (e) => { if (e.target === modal) onCancel(); };
+  const onKey = (e) => { if (e.key === "Escape") onCancel(); };
+  const cancelBtn = document.getElementById("introCallTimeCancelBtn");
   confirmBtn.addEventListener("click", onConfirmClick);
+  cancelBtn?.addEventListener("click", onCancel);
+  modal.addEventListener("click", onBackdrop);
+  document.addEventListener("keydown", onKey);
   introCallTimeConfirmCleanup = cleanup;
 }
 
@@ -3859,17 +3829,11 @@ function openQuestionnaireIntroPopup(dial) {
         const delivery = await sendLeadToSheetAndSlack(client.id, values);
         const problem = describeDelivery(delivery);
         if (problem) showNotice(`The client was created, but the lead wasn't fully sent: ${problem}`, { title: "Lead not fully sent" });
-        const { data: existing, error: exErr } = await supabase
-          .from("client_events").select("id").eq("client_id", client.id).eq("event_type", "intro_call");
-        if (exErr) throw exErr;
-        if (!existing?.length) {
-          const { error } = await supabase.from("client_events").insert({
-            client_id: client.id, event_type: "intro_call", created_by: profile.id,
-            event_date: sched.eventDate, details: { via: "calendly", time: sched.time, timezone: sched.timezone },
-          });
-          if (error) throw error;
-          await supabase.from("intro_call_log").insert({ user_id: profile.id, client_type: currentType });
-        }
+        const { error: introErr } = await supabase.rpc("set_intro_call_time", {
+          p_client_id: client.id, p_dial_id: dial.id, p_event_date: sched.eventDate, p_time: sched.time, p_timezone: sched.timezone,
+          p_via: "calendly", p_past_ok: true, // the time modal already refused a past time unless "already happened" was ticked
+        });
+        if (introErr) throw introErr;
         // The form passed, so the client's Questionnaire step is done as of now (the Intro call step above is the
         // booked call, which stays open until it happens).
         const { data: haveQ } = await supabase.from("client_events").select("id").eq("client_id", client.id).eq("event_type", "questionnaire");
@@ -3939,7 +3903,6 @@ function openCompletedIntroReportModal(dial) {
   // off instead of creating a second client/event for the same dial.
   let createdClient = null;
   let createdEventId = null;
-  let credited = false;
 
   const onSaveClick = async () => {
     const val = dateInput.value;
@@ -3955,19 +3918,12 @@ function openCompletedIntroReportModal(dial) {
     try {
       if (!createdClient) createdClient = await createClientFromDial(dial);
       if (!createdEventId) {
-        const { data: ev, error } = await supabase
-          .from("client_events")
-          .insert({
-            client_id: createdClient.id,
-            event_type: "intro_call",
-            event_date: zonedTimeToUtcIso(val, time, timezone),
-            details: { via: "outreach", time, timezone },
-            created_by: profile.id,
-          })
-          .select("id")
-          .single();
+        const { data: evId, error } = await supabase.rpc("set_intro_call_time", {
+          p_client_id: createdClient.id, p_dial_id: dial.id, p_event_date: zonedTimeToUtcIso(val, time, timezone), p_time: time, p_timezone: timezone,
+          p_via: "outreach", p_past_ok: true, // it already happened, so a past time is expected here
+        });
         if (error) throw error;
-        createdEventId = ev.id;
+        createdEventId = evId;
       }
       const { error: confirmErr } = await supabase.rpc("set_client_event_confirmed", {
         p_event_id: createdEventId,
@@ -3975,10 +3931,6 @@ function openCompletedIntroReportModal(dial) {
         p_report: reportInput.value.trim(),
       });
       if (confirmErr) throw confirmErr;
-      if (!credited) {
-        await supabase.from("intro_call_log").insert({ user_id: profile.id, client_type: currentType });
-        credited = true;
-      }
     } catch (err) {
       errEl.textContent = err.message || String(err);
       errEl.classList.remove("hidden");
@@ -4004,7 +3956,11 @@ function openCompletedIntroReportModal(dial) {
   completedIntroCleanup = cleanup;
 }
 
-els.requiredPopupOk.addEventListener("click", () => els.requiredPopup.classList.add("hidden"));
+els.requiredPopupOk.addEventListener("click", () => { els.requiredPopup.classList.add("hidden"); els.requiredPopupFill?.classList.add("hidden"); });
+els.requiredPopupFill?.addEventListener("click", async () => {
+  els.requiredPopup.classList.add("hidden"); els.requiredPopupFill.classList.add("hidden");
+  if (currentDial) { await flushCallNotes(); dialMode = "edit"; renderDialModal(); }
+});
 
 // ---------------------------------------------------------------------------
 // "Categories" (formerly the palette/dot filter button) — hides/shows dials
@@ -4115,7 +4071,7 @@ if (isAdmin || isTeamLead) {
       // fetch a teammate's tabs/dials in the first place, filter or no filter.
       if (isAdmin) {
         const { data, error } = await supabase.from("profiles").select("id, full_name, role, team_id").order("full_name", { ascending: true });
-        return error ? [] : data || [];
+        return error ? [] : withoutAi(data);
       }
       return loadTeamScopeAccounts(profile);
     },
@@ -4127,7 +4083,7 @@ if (isAdmin || isTeamLead) {
     getTeams: groupsByTeam(profile, isAdmin)
       ? async () => {
           const { data, error } = await supabase.from("teams").select("id, name").order("sort_order", { ascending: true });
-          return error ? [] : data || [];
+          return error ? [] : withoutAi(data);
         }
       : undefined,
     onChange: renderTabs,
@@ -4135,6 +4091,51 @@ if (isAdmin || isTeamLead) {
   });
 }
 
+home = initDialsHome({
+  profile,
+  getList: () => allLists.find((l) => l.id === currentListId) || null,
+  getDials: () => dials,
+  loadFailed: () => dialsLoadFailed && !!currentListId,
+  loadFailedHtml: () => loadFailedHTML(),
+  openCard: openCardFrom,
+  isSheet: sheetMode,
+  isHidden: (d) => hiddenStatuses.has(d.contact_status || "uncontacted"),
+  rowIcons: (d) => contactActionIcons({
+    dialId: d.id, linkedin: d.linkedin, method: d.mobile_phone ? "mobile" : "company", phone: d.mobile_phone || d.company_phone, email: d.email,
+    personalizedEmailBody: resolveEmailBody(d), personalizedEmailSubject: resolveEmailSubject(d), personalizedTextingBody: resolvePersonalizedTextingBody(profile, d),
+  }),
+  wireIcons: (root) => { stopContactActionPropagation(root); wireQuickSendButtons(root); },
+});
+// Page menu: leads/admins can see every company in the list instead of only Backup numbers; interns get the short menu.
+if (isAdmin || isTeamLead) {
+  els.menuShowAllBtn.classList.remove("hidden");
+  els.menuShowAllBtn.addEventListener("click", () => {
+    showAll = !showAll;
+    els.menuShowAllLabel.textContent = showAll ? "Show call sheet" : "Show all companies";
+    closePageHeaderMenu();
+    renderDialsTable();
+  });
+} else {
+  els.menuSelectBtn.classList.add("hidden");
+  els.menuCategoriesBtn.classList.add("hidden");
+}
+
+// ?list=<id> (Admin > Campaigns > List details): open Calls on that list.
+{
+  const listLinkId = new URLSearchParams(window.location.search).get("list");
+  if (listLinkId) {
+    const { data: linked } = await supabase.from("dial_lists").select("id, dial_type, status, created_by").eq("id", listLinkId).is("deleted_at", null).maybeSingle();
+    if (linked) {
+      currentType = linked.dial_type;
+      currentStatus = linked.status === "archived" ? "archived" : "current";
+      currentListId = linked.id;
+      // an admin's "Accounts visible" filter defaults to themselves: add the list's owner so the tab is shown
+      const vis = getVisibleAccountIds();
+      if (vis && linked.created_by && !vis.has(linked.created_by)) setVisibleAccountIds([...vis, linked.created_by]);
+    }
+    window.history.replaceState({}, "", "dials.html");
+  }
+}
 await loadLists();
 
 // ---------------------------------------------------------------------------

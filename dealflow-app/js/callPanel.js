@@ -5,7 +5,10 @@ import { escapeHtml } from "./clientForm.js";
 
 let el = null;
 
-export function openCallPanel({ name, company, onHangup, onMute, onDtmf }) {
+const DEFAULT_OUTCOMES = [["callback_interested", "Talked – interested"], ["busy_callback", "Call back"], ["no_response", "No answer"], ["not_interested", "Not interested"], ["unable_to_contact", "Wrong / dead number"]];
+
+export function openCallPanel({ name, company, onHangup, onMute, onDtmf, onOutcome, onNext, outcomes }) {
+  const OUTCOMES = outcomes?.length ? outcomes : DEFAULT_OUTCOMES;
   el?.remove();
   el = document.createElement("div");
   el.className = "call-panel";
@@ -21,12 +24,21 @@ export function openCallPanel({ name, company, onHangup, onMute, onDtmf }) {
     <div class="call-panel-captions"></div>
     <div class="call-panel-summary hidden"></div>
     <div class="call-panel-warn hidden"></div>
+    <div class="call-panel-outcome hidden"></div>
     <div class="call-panel-actions">
       <button type="button" class="btn secondary" data-act="mute">Mute</button>
       <button type="button" class="btn secondary" data-act="keypad">Keypad</button>
       <button type="button" class="btn call-hangup" data-act="hangup">Hang up</button>
     </div>`;
   document.body.appendChild(el);
+  // The bar floats over the bottom of the screen. While it is open, popups get bottom padding of the bar's height (and scroll past it),
+  // so More, Prev / Next and Save are never hidden under it.
+  const barEl = el;
+  const syncBar = () => document.documentElement.style.setProperty("--call-bar-h", Math.ceil(barEl.getBoundingClientRect().height + 24 + 16) + "px");
+  document.body.classList.add("has-call-bar");
+  syncBar();
+  let ro = null;
+  try { ro = new ResizeObserver(syncBar); ro.observe(barEl); } catch { /* old browser: the height at open time stays */ }
   const $ = (s) => el.querySelector(s);
   const caps = $(".call-panel-captions");
   let timer = null, startedAt = 0, muted = false, lines = [];
@@ -90,14 +102,33 @@ export function openCallPanel({ name, company, onHangup, onMute, onDtmf }) {
       clearInterval(timer);
       $(".call-panel-state").textContent = text || "Call ended";
       el.querySelector('[data-act="mute"]').remove();
+      el.querySelector('[data-act="keypad"]')?.remove(); // nothing to dial once the call is over
+      $(".call-keypad")?.classList.add("hidden");
       const h = el.querySelector('[data-act="hangup"]');
-      h.textContent = "Close"; h.classList.remove("call-hangup");
+      h.textContent = "Close"; h.classList.remove("call-hangup"); h.classList.add("secondary");
       h.onclick = () => this.close();
+      // One tap logs the outcome (written to the dial AND linked to this call by the database), another moves to the next company.
+      const box = $(".call-panel-outcome");
+      if (onOutcome || onNext) {
+        box.classList.remove("hidden");
+        box.innerHTML = (onOutcome ? `<div class="call-outcome-label">How did it go?</div><div class="call-outcome-chips">${OUTCOMES.map(([v, l]) => `<button type="button" class="btn secondary call-outcome-chip" data-v="${v}">${l}</button>`).join("")}</div><div class="call-outcome-msg help-text"></div>` : "") +
+          (onNext ? `<button type="button" class="btn call-next" data-act="next">Next company</button>` : "");
+        box.querySelectorAll(".call-outcome-chip").forEach((b) => onTap(b, async () => {
+          const ok = await onOutcome(b.dataset.v);
+          box.querySelectorAll(".call-outcome-chip").forEach((x) => x.classList.toggle("active", ok && x === b));
+          box.querySelector(".call-outcome-msg").textContent = ok ? (b.dataset.v === "busy_callback" || b.dataset.v === "callback_interested" ? "Saved. Pick the callback time." : b.dataset.v === "intro_call_scheduled" ? "Saved. Enter the intro call time." : "Saved to this call.") : "Not saved. Open the company card to set the outcome, or check what is missing.";
+        }));
+        const nx = box.querySelector('[data-act="next"]');
+        if (nx) onTap(nx, () => { this.close(); onNext(); });
+      }
     },
     summary(text) {
       const s = $(".call-panel-summary");
       s.textContent = text; s.classList.remove("hidden");
     },
-    close() { clearInterval(timer); el?.remove(); el = null; },
+    close() {
+      clearInterval(timer); ro?.disconnect(); el?.remove(); el = null;
+      document.body.classList.remove("has-call-bar"); document.documentElement.style.removeProperty("--call-bar-h");
+    },
   };
 }

@@ -20,6 +20,34 @@ export const STATES = [
   "West Virginia", "Wisconsin", "Wyoming", "Not in the US",
 ];
 
+// 2-letter codes (older / imported rows store "UT", newer ones "Utah"). The state <select> only has full names, so a code is
+// mapped to its name for display, and a value that matches nothing is kept as its own option rather than being saved as blank.
+const ABBR = { AL: "Alabama", AK: "Alaska", AZ: "Arizona", AR: "Arkansas", CA: "California", CO: "Colorado", CT: "Connecticut", DE: "Delaware", FL: "Florida", GA: "Georgia", HI: "Hawaii", ID: "Idaho", IL: "Illinois", IN: "Indiana", IA: "Iowa", KS: "Kansas", KY: "Kentucky", LA: "Louisiana", ME: "Maine", MD: "Maryland", MA: "Massachusetts", MI: "Michigan", MN: "Minnesota", MS: "Mississippi", MO: "Missouri", MT: "Montana", NE: "Nebraska", NV: "Nevada", NH: "New Hampshire", NJ: "New Jersey", NM: "New Mexico", NY: "New York", NC: "North Carolina", ND: "North Dakota", OH: "Ohio", OK: "Oklahoma", OR: "Oregon", PA: "Pennsylvania", RI: "Rhode Island", SC: "South Carolina", SD: "South Dakota", TN: "Tennessee", TX: "Texas", UT: "Utah", VT: "Vermont", VA: "Virginia", WA: "Washington", WV: "West Virginia", WI: "Wisconsin", WY: "Wyoming" };
+export function stateToName(v) {
+  const t = String(v ?? "").trim();
+  if (!t) return "";
+  if (ABBR[t.toUpperCase()] && t.length === 2) return ABBR[t.toUpperCase()];
+  return STATES.find((s) => s.toLowerCase() === t.toLowerCase()) || t;
+}
+// One location format everywhere: the 2-letter code ("Provo, UT"). Full names are mapped to their code; anything else is kept as is.
+const NAME_TO_CODE = Object.fromEntries(Object.entries(ABBR).map(([c, n]) => [n.toLowerCase(), c]));
+export function stateToCode(v) {
+  const t = String(v ?? "").trim();
+  if (!t) return "";
+  if (t.length === 2 && ABBR[t.toUpperCase()]) return t.toUpperCase();
+  return NAME_TO_CODE[t.toLowerCase()] || t;
+}
+export function stateOptionsHTML(current) {
+  // A stored value is kept exactly as saved ("UT" stays "UT"): its option shows the full name but carries the stored value, and a value that
+  // matches no state ("DC", a province) gets its own selected option, so saving the form never wipes or rewrites a state nobody touched.
+  // New saves store the 2-letter code ("UT"); "Not in the US" keeps its words. An old full name ("Utah") is saved as its code the next time the form is saved.
+  const raw = String(current ?? "").trim(), cur = stateToName(raw), known = STATES.includes(cur);
+  const val = (s) => NAME_TO_CODE[s.toLowerCase()] || s;
+  return `<option value="">Select a state...</option>` +
+    (raw && !known ? `<option value="${escapeHtml(raw)}" selected>${escapeHtml(raw)}</option>` : "") +
+    STATES.map((s) => known && s === cur ? `<option value="${escapeHtml(raw.length === 2 ? raw.toUpperCase() : val(s))}" selected>${s}</option>` : `<option value="${escapeHtml(val(s))}">${s}</option>`).join("");
+}
+
 export function escapeHtml(str) {
   if (str === null || str === undefined) return "";
   return String(str).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -89,8 +117,7 @@ function personalAndContactSectionsHTML(client, brokers = []) {
           <div>
             <div class="field-label-row"><label for="f_state">State</label><span class="field-required-msg hidden" data-field="state">required</span></div>
             <select id="f_state">
-              <option value="">Select a state...</option>
-              ${STATES.map((s) => `<option value="${s}" ${client.state === s ? "selected" : ""}>${s}</option>`).join("")}
+              ${stateOptionsHTML(client.state)}
             </select>
           </div>
         </div>
@@ -99,7 +126,7 @@ function personalAndContactSectionsHTML(client, brokers = []) {
              wireTransferOwnershipClick in js/clients.js for the click-to-
              transfer behavior this field gained). -->
         <div class="field-label-row"><label for="f_intern_name">Person responsible</label><span class="field-required-msg hidden" data-field="intern_name">required</span></div>
-        <input id="f_intern_name" value="${escapeHtml(client.intern_name)}" readonly title="Click to transfer ownership" style="background:var(--bg); color:var(--text-muted); cursor:pointer;" />
+        <input id="f_intern_name" value="${escapeHtml(client.intern_name)}" readonly title="Click to transfer ownership" class="picker-field" role="button" aria-haspopup="dialog" />
         ${
           client.client_type === "seller"
             ? `
@@ -114,7 +141,7 @@ function personalAndContactSectionsHTML(client, brokers = []) {
              has no name to show), defaulting to "None".
         -->
         <label for="f_intended_buyer_display">Intended buyer</label>
-        <input id="f_intended_buyer_display" value="${escapeHtml(client._intendedBuyerName || "None")}" readonly title="Click to change" style="background:var(--bg); color:var(--text-muted); cursor:pointer;" />
+        <input id="f_intended_buyer_display" value="${escapeHtml(client._intendedBuyerName || "None")}" readonly title="Click to change" class="picker-field" role="button" aria-haspopup="dialog" />
         <input type="hidden" id="f_intended_buyer_id" value="${client.intended_buyer_id || ""}" />
         `
             : ""

@@ -1,0 +1,77 @@
+/* Dials home (js/dialsHome.js): status line + one priority call sheet. Mobile first; uses style.css tokens.
+   Colour is deliberately quiet: a muted 3px stripe on each row and a muted number circle on each header. Meaning is carried by
+   the number and the text, so nothing depends on colour. No coloured backgrounds, bands or pills. */
+.dh { --g1: #b8736d; --g2: #bf8b5f; --g3: #7191c2; --g4: #6ea283; --g5: #69a29c; --g6: #b39a5d; --g7: #9097a2; --g8: #8f9fb5; --g9: #a0a7b2; --g10: #a3a3a3; --g11: #adadad;
+  display: flex; flex-direction: column; gap: 6px; }
+@media (prefers-color-scheme: dark) {
+  .dh { --g1: #b3736d; --g2: #b88a60; --g3: #7088b5; --g4: #62977a; --g5: #5f9791; --g6: #a89158; --g7: #8a919c; --g8: #75859c; --g9: #7f8793; --g10: #777; --g11: #6e6e6e; }
+}
+.dh-g1 { --gc: var(--g1); } .dh-g2 { --gc: var(--g2); } .dh-g3 { --gc: var(--g3); } .dh-g4 { --gc: var(--g4); } .dh-g5 { --gc: var(--g5); }
+.dh-g6 { --gc: var(--g6); } .dh-g7 { --gc: var(--g7); } .dh-g8 { --gc: var(--g8); } .dh-g9 { --gc: var(--g9); } .dh-g10 { --gc: var(--g10); } .dh-g11 { --gc: var(--g11); }
+
+/* Status line (plain text) */
+.dh-bar { min-height: 28px; display: flex; align-items: center; padding: 0 4px; font-size: 13px; color: var(--text-muted-strong); }
+.dh-bar[hidden] { display: none; }
+
+/* Group headers: plain small label, no band, box or border */
+.dh-grp { margin: 0; }
+.dh-gh { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 0 4px; border: 0; border-radius: 0;
+  background: var(--bg); font: inherit; font-size: 13px; font-weight: 600; color: var(--text); text-align: left; cursor: pointer; }
+.dh-num { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--gc); color: var(--text-muted-strong); font-size: 11px; font-style: normal; font-weight: 600; }
+.dh-gl { flex: 1; min-width: 0; }
+.dh-chev { width: 7px; height: 7px; border-right: 1.5px solid var(--text-muted); border-bottom: 1.5px solid var(--text-muted); transform: rotate(-45deg); transition: transform .15s; margin: 0 6px 0 2px; }
+.dh-grp.open .dh-chev { transform: rotate(45deg); }
+.dh-gb { padding: 0 0 8px; }
+.dh-grp:not(.open) .dh-gb { display: none; }
+.dh-g10 .mc-name, .dh-g11 .mc-name { color: var(--text-muted-strong); font-weight: 500; }
+.dh-row.dh-g10 .mc-name { text-decoration: line-through; text-decoration-thickness: 1px; }
+
+/* Rows (reuse .mobile-card): 3px muted stripe, group label as small gray text on line 2 */
+.dh-row { min-height: 56px; padding-top: 6px; padding-bottom: 6px; cursor: pointer; border-left: 3px solid var(--gc); }
+.dh-row .mc-main { flex: 1; }
+.dh-meta { margin-top: 0; font-size: 12px; color: var(--text-muted-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dh-msg { color: var(--accent-text); text-decoration: underline; padding: 8px 0; }
+.dh-side { display: flex; align-items: center; justify-content: flex-end; gap: 4px; flex-shrink: 0; }
+.dh-act { box-sizing: border-box; height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0; border: 0; border-radius: 10px;
+  font: inherit; font-size: 13px; font-weight: 600; line-height: 1; text-decoration: none; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+/* primary: tonal (tinted, not solid), one fixed width so every row's action lines up on the right edge */
+.dh-go { width: 104px; padding: 0 8px; white-space: nowrap; color: var(--tone-text); background: color-mix(in srgb, var(--tone) 10%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 30%, transparent); }
+.dh-go span { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.dh-go svg, .dh-done-btn svg { flex: none; }
+/* tertiary: icon-only check, no fill until hover */
+.dh-done-btn { width: 44px; background: none; color: var(--text-muted); }
+@media (hover: hover) { .dh-go:hover { background: color-mix(in srgb, var(--tone) 18%, transparent); } .dh-done-btn:hover { background: color-mix(in srgb, var(--success, #2e7d32) 14%, transparent); color: var(--success, #2e7d32); } }
+.dh-act:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.dh-act:disabled { opacity: .5; cursor: default; }
+.dh-more { display: block; width: 100%; min-height: 44px; margin-top: 6px; border: 1px dashed var(--border); border-radius: var(--radius); background: none; color: var(--accent-text); font: inherit; font-size: 14px; cursor: pointer; }
+.dh-empty { font-size: 14px; color: var(--text-muted-strong); padding: 6px 4px; }
+.dh-done { text-align: center; padding: 32px 8px; font-size: 16px; font-weight: 600; }
+.dh-link { background: none; border: 0; padding: 0 4px; min-height: 44px; font: inherit; font-size: 14px; color: var(--accent-text); text-decoration: underline; cursor: pointer; }
+#dialsTableWrap .list-table { width: 100%; }
+.dh #dialsTableWrap .mobile-card { margin-left: 0; margin-right: 0; }
+
+/* follow-up rows: the task in words + one obvious button */
+.dh-do { color: var(--text); font-weight: 600; }
+
+/* reply rows say "Waiting for your reply · overdue N days": let it wrap instead of cutting the word "overdue" */
+.dh-row .dh-meta.dh-wrap { white-space: normal; }
+
+/* Narrow desktop windows (not real phones, which get html.is-mobile-device): search results use the card list too, never a sideways-scrolling table */
+@media (max-width: 720px) {
+  #dialsTableWrap .list-table { display: none; }
+  #dialsTableWrap .mobile-list { display: block; }
+}
+/* Names: two lines instead of a cut-off ellipsis on narrow rows (a Done check + a 104px button leave little room) */
+@media (max-width: 480px) {
+  .dh-row .mc-name { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+}
+
+/* Touch: 44px hit areas without changing how things look (icons get an invisible vertical halo; header icons and tab pills grow). */
+@media (pointer: coarse), (max-width: 720px) {
+  .dh .contact-action-btn, #dialsTableWrap .contact-action-btn { position: relative; }
+  /* 40 x 44 touch area around each 28px icon (gap widened so neighbouring areas do not overlap: a stray tap must not text or email instead of calling) */
+  .dh .contact-actions, #dialsTableWrap .contact-actions { gap: 12px; }
+  .dh .contact-action-btn::after, #dialsTableWrap .contact-action-btn::after { content: ""; position: absolute; inset: -8px -6px; }
+  .dial-tab { min-height: 44px; }
+}
+.dh-scope { font-size: 13px; color: var(--text-muted); padding: 2px 4px 8px; display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; }

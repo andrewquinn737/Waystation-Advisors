@@ -2,20 +2,41 @@
 // offline fallback for the app shell (HTML/CSS/JS). It never caches
 // Supabase API calls or the CDN'd supabase-js library — those always hit
 // the network so data stays live.
-const CACHE = "waystation-shell-v106";
+const CACHE = "waystation-shell-v136";
+// Every page, script and stylesheet is precached (a page whose module is missing offline used to hang on its skeleton for good).
+// Paths are relative to wherever the app is served (the site root on Vercel, a sub-folder on the GitHub Pages test copy).
+const APP = (u) => new URL(String(u).replace(/^\//, ""), self.registration?.scope || self.location.href).href;
 const SHELL = [
-  "/", "/index.html", "/login.html", "/profile.html", "/clients.html",
-  "/dials.html", "/messages.html", "/finance.html", "/css/style.css",
-  "/js/auth.js", "/js/profile.js", "/js/clients.js", "/js/dials.js",
-  "/js/messages.js", "/js/finance.js", "/js/config.js", "/js/supabaseClient.js", "/js/push.js",
-  "/js/offlineCache.js", "/js/eventTime.js",
+  "/",
+  "/admin.html", "/buyers.html", "/campaigns.html", "/clients.html",
+  "/deals.html", "/dials.html", "/finance.html", "/index.html",
+  "/login.html", "/mailboxes.html", "/messages.html", "/profile.html",
+  "/sellers.html", "/team.html", "/today.html", "/css/a11y.css", "/css/admin.css",
+  "/css/aiChat.css", "/css/copyReview.css", "/css/dialsHome.css", "/css/dialCardLive.css", "/css/importWizard.css",
+  "/css/messages-inbox.css", "/css/simple.css", "/css/style.css", "/js/accountsVisible.js",
+  "/js/admin.js", "/js/adminAccounts.js", "/js/adminCalendly.js", "/js/adminCampaigns.js",
+  "/js/adminLaunch.js", "/js/adminOnboarding.js", "/js/adminSettings.js", "/js/adminSuppression.js", "/js/advancedSettings.js", "/js/aiChat.js",
+  "/js/aiChatSetup.js", "/js/auth.js", "/js/autodial.js", "/js/callAudio.js",
+  "/js/callLeave.js", "/js/callPanel.js", "/js/callRecordings.js", "/js/callSession.js", "/js/callTranscript.js",
+  "/js/callbackBanners.js", "/js/claudeConnect.js", "/js/claudeHelp.js", "/js/clientForm.js",
+  "/js/clientCalls.js", "/js/clients.js", "/js/config.js", "/js/contactIcons.js", "/js/copyCommon.js",
+  "/js/copyGate.js", "/js/copyLint.js", "/js/copyReview.js", "/js/copyReviewScreen.js",
+  "/js/csvImport.js", "/js/dealSide.js", "/js/deletedTabs.js", "/js/dials.js",
+  "/js/dialsHome.js", "/js/eventTime.js", "/js/finance.js", "/js/followUp.js",
+  "/js/importWizard.js", "/js/layers.js", "/js/netError.js", "/js/resumeConfirm.js", "/js/intakeForm.js", "/js/introCall.js", "/js/mailboxScope.js",
+  "/js/mainAdmin.js", "/js/messages.js", "/js/modalLock.js", "/js/noZoom.js",
+  "/js/notice.js", "/js/notifications.js", "/js/offlineCache.js", "/js/pageHeaderMenu.js",
+  "/js/phoneUtil.js", "/js/placeholders.js", "/js/profile.js", "/js/profileEmails.js",
+  "/js/push.js", "/js/pwa.js", "/js/quickSend.js", "/js/reports.js",
+  "/js/supabaseClient.js", "/js/teamScope.js", "/js/testCallGuard.js",
   "/manifest.json", "/icons/icon-192.png", "/icons/icon-512.png",
 ];
 
 self.addEventListener("install", (event) => {
   self.skipWaiting();
   event.waitUntil(
-    caches.open(CACHE).then((cache) => cache.addAll(SHELL).catch(() => {}))
+    // one file at a time, so a single failed fetch does not throw away the whole shell
+    caches.open(CACHE).then((cache) => Promise.all(SHELL.map((u) => cache.add(APP(u)).catch(() => {}))))
   );
 });
 
@@ -61,11 +82,13 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     Promise.race([networkFetch, timeout])
       .then((res) => {
-        const copy = res.clone();
-        caches.open(CACHE).then((cache) => cache.put(req, copy));
+        if (res.ok) { // never keep a 404 / 500 as the offline copy
+          const copy = res.clone();
+          caches.open(CACHE).then((cache) => cache.put(req, copy));
+        }
         return res;
       })
-      .catch(() => caches.match(req).then((cached) => cached || caches.match("/index.html")))
+      .catch(() => caches.match(req, { ignoreSearch: true }).then((cached) => cached || caches.match(APP("index.html"))))
   );
 });
 
@@ -84,8 +107,8 @@ self.addEventListener("push", (event) => {
   event.waitUntil(
     self.registration.showNotification(payload.title, {
       body: payload.body,
-      icon: "/icons/icon-192.png",
-      badge: "/icons/icon-192.png",
+      icon: APP("icons/icon-192.png"),
+      badge: APP("icons/icon-192.png"),
       // send-push sets payload.url (new-email pings open Messages);
       // anything without one keeps opening Profile as before.
       data: { url: payload.url || "/profile.html" },
@@ -97,11 +120,18 @@ self.addEventListener("push", (event) => {
 // otherwise opens a new one straight to Profile.
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const targetUrl = event.notification.data?.url || "/profile.html";
+  const targetUrl = APP(event.notification.data?.url || "profile.html");
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clientList) => {
       for (const client of clientList) {
-        if ("focus" in client) return client.focus();
+        // an open window goes to the notification's own link (e.g. the client Timeline), not just to the front
+        if ("focus" in client) {
+          return client.focus().then((c) => {
+            const w = c || client;
+            try { if (w.navigate && new URL(targetUrl, self.location.origin).href !== w.url) return w.navigate(targetUrl).catch(() => w.postMessage({ type: "open-url", url: targetUrl })); } catch { /* fall through */ }
+            try { w.postMessage({ type: "open-url", url: targetUrl }); } catch { /* ignore */ }
+          });
+        }
       }
       if (self.clients.openWindow) return self.clients.openWindow(targetUrl);
     })

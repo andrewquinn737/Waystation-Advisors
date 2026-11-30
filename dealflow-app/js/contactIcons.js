@@ -4,7 +4,9 @@
 
 import { showConnectEmailNotice } from "./notice.js";
 import { escapeHtml } from "./clientForm.js";
+import { formatPhoneDisplay } from "./phoneUtil.js";
 import { openQuickSend } from "./quickSend.js";
+import "./testCallGuard.js";
 
 export const CONTACT_ICONS = {
   sms: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>',
@@ -82,6 +84,10 @@ document.addEventListener(
 
 export function setOwnRole(role) {
   ownRole = role || null;
+}
+
+export function getTeamLeadMailbox() {
+  return teamLeadMailbox;
 }
 
 export function setTeamLeadMailbox(mailbox) {
@@ -179,7 +185,7 @@ export function wireQuickSendButtons(container) {
 // (there's no RFC for sms: the way mailto: has RFC 6068). Same hand-rolled
 // encodeURIComponent as buildEmailHref, not URLSearchParams — the same "+"-
 // for-space bug would otherwise apply here too.
-function buildSmsHref(phone, body) {
+export function buildSmsHref(phone, body) {
   const bodyParam = body ? `?body=${encodeURIComponent(body)}` : "";
   return `sms:${phone}${bodyParam}`;
 }
@@ -233,7 +239,7 @@ export function rfContact(label, value, kind, extra = "", personalizedEmailBody,
 function phoneNumberRow(number, kind, extra = "", personalizedTextingBody, callDialId, method) {
   return `
     <div class="rf-value-row" style="margin-bottom: 8px;">
-      <div class="rf-value">${escapeHtml(number)} <span class="help-text" style="display:inline;">(${kind})</span></div>
+      <div class="rf-value">${escapeHtml(formatPhoneDisplay(number))} <span class="help-text" style="display:inline;">(${kind})</span></div>
       ${contactActionIcons({ phone: number, extra, personalizedTextingBody, dialId: callDialId, method })}
     </div>`;
 }

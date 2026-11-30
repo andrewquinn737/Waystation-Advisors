@@ -98,6 +98,16 @@ export function initDefaultToSelf(myProfileId, storageKey = KEY) {
   persist(storageKey, initKey);
 }
 
+// First time only: everyone the page's own account pool allows (no filter), instead of just the viewer. Used by Reports, where
+// "only me" opens as an empty table for a team lead and "No accounts selected" for an admin.
+export function initDefaultToAll(storageKey) {
+  const initKey = `${storageKey}_initialized`;
+  load(storageKey);
+  try { if (localStorage.getItem(initKey)) return; } catch { return; }
+  stateFor(storageKey).visibleAccountIds = null;
+  persist(storageKey, initKey);
+}
+
 // null = no filter (every account passes).
 export function getVisibleAccountIds(storageKey = KEY) {
   load(storageKey);
@@ -328,4 +338,22 @@ export function wireAccountsVisiblePopup({ menuBtn, popupEl, bodyEl, closeBtn, c
     if (!hasAnySelected()) return; // guarded — see render()
     popupEl.classList.add("hidden");
   });
+}
+
+// Programmatic setter for pages that build their own picker UI (Messages' mailbox picker). ids = array/Set of ids,
+// or null for "everyone". Persists under the same storage key + "_initialized" flag the popup above uses.
+export function setVisibleAccountIds(ids, storageKey = KEY) {
+  const initKey = storageKey === KEY ? INIT_KEY : `${storageKey}_initialized`;
+  load(storageKey);
+  stateFor(storageKey).visibleAccountIds = ids === null ? null : new Set(ids);
+  persist(storageKey, initKey);
+}
+
+export function isVisibleSelectionInitialized(storageKey = KEY) {
+  const initKey = storageKey === KEY ? INIT_KEY : `${storageKey}_initialized`;
+  try {
+    return !!localStorage.getItem(initKey);
+  } catch {
+    return false;
+  }
 }

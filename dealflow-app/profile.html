@@ -3,7 +3,6 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<link rel="preconnect" href="https://jabjrhkhnbabfihodqie.supabase.co" crossorigin />
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
 <title>Profile — Waystation Advisors</title>
 <script>
@@ -17,6 +16,7 @@
   })();
 </script>
 <link rel="stylesheet" href="css/style.css" />
+<link rel="stylesheet" href="css/a11y.css?v=1" />
 <link rel="icon" href="favicon.ico" sizes="any" />
 <link rel="icon" href="favicon-32.png" type="image/png" sizes="32x32" />
 <link rel="icon" href="favicon-16.png" type="image/png" sizes="16x16" />
@@ -198,7 +198,7 @@
 
       <!-- Callbacks for today — dials with a callback time set today (the dial's Callback button); tapping one opens the dial. -->
       <div class="profile-calls-section" id="callbacksTodaySection">
-        <p class="profile-calls-text">Callbacks for today</p>
+        <p class="profile-calls-text">Callbacks (today and overdue)</p>
         <div class="upcoming-events-box" id="callbacksTodayBox"></div>
       </div>
 
@@ -398,7 +398,8 @@
              in js/advancedSettings.js). Comes with a real default script
              already filled in (see #aboutUsEmailEditorPopup below), not an
              empty box like the other templates start as. -->
-        <button type="button" class="advanced-settings-row" id="aboutUsEmailRow">
+        <!-- About us email: removed (Mason, 2026-11-23). Kept hidden so the shared wiring in js/advancedSettings.js still finds it. -->
+        <button type="button" class="advanced-settings-row hidden" id="aboutUsEmailRow" hidden>
           <span class="advanced-settings-row-label">About us email</span>
           <span class="toggle-switch" id="aboutUsEmailToggle" role="switch" aria-checked="false"><span class="toggle-switch-thumb"></span></span>
         </button>
@@ -535,7 +536,7 @@
        row per deleted tab (buyer attachment + last owner under its title),
        with a Select mode for Restore / Reassign / permanent Delete. Tapping a
        row swaps to the detail view: every dial in that tab, plus Back. -->
-  <div class="fullscreen-modal hidden" id="deletedTabsModal">
+  <div class="fullscreen-modal hidden" id="deletedTabsModal" data-esc="own">
     <div class="fs-header">
       <div class="fs-header-main" id="deletedTabsHeaderMain">
         <h2 id="deletedTabsTitle">Deleted tabs</h2>
@@ -562,7 +563,7 @@
   </div>
 
   <!-- Reassign: restores the selected tabs (and their dials) under a different account. -->
-  <div class="modal-backdrop hidden" id="deletedTabsReassignModal">
+  <div class="modal-backdrop hidden" id="deletedTabsReassignModal" data-esc="own">
     <div class="modal">
       <h2>Reassign to account</h2>
       <p class="help-text" id="deletedTabsReassignHelp"></p>
@@ -576,7 +577,7 @@
   </div>
 
   <!-- Permanent delete confirmation. -->
-  <div class="modal-backdrop hidden" id="deletedTabsPurgeModal">
+  <div class="modal-backdrop hidden" id="deletedTabsPurgeModal" data-esc="own">
     <div class="modal">
       <h2 id="deletedTabsPurgeTitle">Permanently delete?</h2>
       <p class="help-text" id="deletedTabsPurgeHelp"></p>

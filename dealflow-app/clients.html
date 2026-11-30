@@ -3,7 +3,6 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-<link rel="preconnect" href="https://jabjrhkhnbabfihodqie.supabase.co" crossorigin />
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
 <title>Clients — Waystation Advisors</title>
 <script>
@@ -17,6 +16,7 @@
   })();
 </script>
 <link rel="stylesheet" href="css/style.css" />
+<link rel="stylesheet" href="css/a11y.css?v=1" />
 <link rel="icon" href="favicon.ico" sizes="any" />
 <link rel="icon" href="favicon-32.png" type="image/png" sizes="32x32" />
 <link rel="icon" href="favicon-16.png" type="image/png" sizes="16x16" />
@@ -136,7 +136,7 @@
     <div id="errorBox" class="error-msg hidden"></div>
     <div id="offlineNotice" class="offline-notice hidden"></div>
     <div class="toolbar">
-      <input type="search" id="search" placeholder="Search name, business or phone..." />
+      <input type="search" id="search" placeholder="Search clients" aria-label="Search by name, business or phone" />
       <span class="count-badge" id="countBadge"></span>
     </div>
     <div id="tableWrap"></div>
@@ -225,7 +225,8 @@
              in js/advancedSettings.js). Comes with a real default script
              already filled in (see #aboutUsEmailEditorPopup below), not an
              empty box like the other templates start as. -->
-        <button type="button" class="advanced-settings-row" id="aboutUsEmailRow">
+        <!-- About us email: removed (Mason, 2026-11-23). Kept hidden so the shared wiring in js/advancedSettings.js still finds it. -->
+        <button type="button" class="advanced-settings-row hidden" id="aboutUsEmailRow" hidden>
           <span class="advanced-settings-row-label">About us email</span>
           <span class="toggle-switch" id="aboutUsEmailToggle" role="switch" aria-checked="false"><span class="toggle-switch-thumb"></span></span>
         </button>
@@ -389,11 +390,11 @@
        the event confirmed and saves the report text. -->
   <div class="modal-backdrop hidden" id="eventReportModal">
     <div class="modal">
-      <h2>Write a report</h2>
-      <label for="eventReportInput">What happened?</label>
+      <h2>It happened. Add a note?</h2>
+      <label for="eventReportInput">What happened? (optional)</label>
       <textarea id="eventReportInput" rows="5"></textarea>
       <div class="form-actions">
-        <button type="button" class="btn" id="eventReportConfirmBtn">Confirm</button>
+        <button type="button" class="btn" id="eventReportConfirmBtn">Confirm it happened</button>
         <button type="button" class="btn secondary" id="eventReportCancelBtn">Cancel</button>
       </div>
     </div>

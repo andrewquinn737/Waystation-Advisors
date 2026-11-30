@@ -7,10 +7,13 @@
 import { supabase } from "./supabaseClient.js";
 import { toE164 } from "./phoneUtil.js";
 import { showNotice } from "./notice.js";
+import { callBlocked } from "./testCallGuard.js";
 import { openCallPanel } from "./callPanel.js";
 import { startCallAudio } from "./callAudio.js";
 import { startTranscript } from "./callTranscript.js";
 import { startRecorder, holdRecording } from "./callRecordings.js";
+import { installLeaveGuard } from "./callLeave.js";
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from "./config.js";
 
 const TELNYX_SDK = "https://cdn.jsdelivr.net/npm/@telnyx/webrtc@2.27.10/lib/bundle.mjs";
 let active = false;
@@ -40,12 +43,32 @@ async function logNative(profile, dial, to, owner_state, skip_reason, method) {
   }).then(() => {}, () => {});
 }
 
-// opts: { dial, phone, method ('mobile'|'company'), profile, onDialed(), onSummary(callId), fallbackTel(phone) }
+// Why the microphone could not be opened, in words an intern can act on. The call still goes out on the phone's dialer.
+function micProblem(err) {
+  const n = err?.name || "";
+  const ua = navigator.userAgent || "";
+  const ios = /iPhone|iPad/.test(ua);
+  if (n === "NotFoundError" || n === "OverconstrainedError") return { reason: "mic_missing", msg: "No microphone was found on this device." };
+  if (n === "NotReadableError" || n === "AbortError") return { reason: "mic_busy", msg: "Another app is using the microphone. Close it (or end any other call), then try again." };
+  const fix = ios ? "In Safari tap the aA button in the address bar, then Website Settings, then set Microphone to Allow. (Installed app: Settings > Waystation > Microphone.)"
+    : /Android/.test(ua) ? "Tap the lock icon next to the address, then Permissions, then set Microphone to Allow."
+    : "Click the lock icon at the left of the address bar and set Microphone to Allow.";
+  return { reason: "mic_denied", msg: "The microphone is blocked for this site, so the live transcript and recording are off. " + fix + " Your next call will use it automatically; no reload needed." };
+}
+let lastExplained = 0;
+function explainFallback(why) {
+  if (Date.now() - lastExplained < 10 * 60 * 1000) return; // once per 10 minutes, so a run of calls is not nagged
+  lastExplained = Date.now();
+  showNotice(why.msg, { title: "This call used your phone's dialer" });
+}
+
+// opts: { dial, phone, method ('mobile'|'company'), profile, onDialed(), onSummary(callId), fallbackTel(phone), onNoAnswer() }
 export async function startCall(opts) {
   const { dial, phone, method, profile } = opts;
   if (active) { showNotice("You're already on a call. Hang up first.", { title: "Call in progress" }); return; }
   const to = toE164(phone);
   if (!to) { opts.fallbackTel(phone); return; }
+  if (await callBlocked(to)) return;
   if (!toE164(profile.phone)) {
     showNotice("Add your cell number to your profile (Profile → Edit) before calling. We need it to ring you if an owner calls back.", {
       title: "Add your cell number", actionLabel: "Go to Profile", onAction: () => { window.location.href = "profile.html"; },
@@ -62,7 +85,7 @@ export async function startCall(opts) {
   // Created inside the tap so iOS lets the audio run.
   let ctx = null, mic = null, client = null, call = null, wake = null, transcript = null, stopAudio = null;
   let callId = null, transcribe = false, answeredAt = null, finished = false, ringing = false, recorder = null;
-  try { ctx = primed && primed.state !== "closed" ? primed : new AudioContext({ sampleRate: 16000 }); primed = null; await ctx.resume(); } catch { ctx = null; }
+  try { ctx = primed && primed.state !== "closed" ? primed : new AudioContext({ sampleRate: 16000 }); primed = null; await Promise.race([ctx.resume(), new Promise((r) => setTimeout(r, 1500))]); } catch { ctx = null; } // never hang on resume (a call Autodial starts without a tap)
   const remoteAudio = Object.assign(document.createElement("audio"), { autoplay: true });
   remoteAudio.setAttribute("playsinline", "");
   document.body.appendChild(remoteAudio);
@@ -71,8 +94,25 @@ export async function startCall(opts) {
     name: dial.full_name || dial.company_name, company: dial.company_name,
     onHangup: () => { try { call?.hangup(); } catch { /* ignore */ } if (!call) finish("Call cancelled"); },
     onMute: (m) => setMuted(m),
+    onOutcome: opts.onOutcome, onNext: opts.onNext, outcomes: opts.outcomes,
     onDtmf: (d) => { try { call?.dtmf(d); } catch { /* call not connected yet */ } },
   });
+
+
+  // Leaving the page mid-call (Back, a nav tap, closing the tab) used to drop the call silently and leave its row open forever.
+  // Now: the browser asks first; a tap on an in-app link asks "End the call?"; and if the page goes anyway the call row is closed
+  // (end time, answered, length, end_reason = left_page). The dial gets no outcome, so it simply stays in the queue.
+  let accessToken = null;
+  supabase.auth.getSession().then(({ data }) => { accessToken = data?.session?.access_token || null; }).catch(() => {});
+  const closeRow = () => {
+    if (!callId || !accessToken) return;
+    const now = new Date();
+    const patch = { ended_at: now.toISOString(), answered: !!answeredAt, end_reason: "left_page" };
+    if (answeredAt) patch.duration_sec = Math.max(0, Math.round((now - answeredAt) / 1000));
+    fetch(`${SUPABASE_URL}/rest/v1/calls?id=eq.${callId}`, { method: "PATCH", keepalive: true,
+      headers: { apikey: SUPABASE_ANON_KEY, Authorization: "Bearer " + accessToken, "Content-Type": "application/json", Prefer: "return=minimal" }, body: JSON.stringify(patch) }).catch(() => {});
+  };
+  const removeLeaveGuards = installLeaveGuard({ isFinished: () => finished, hangup: () => call?.hangup(), closeRow });
 
   // Plays the call's incoming audio. Safe to call repeatedly: it (re)attaches the stream if it changed,
   // restarts playback if the browser paused it, and follows tracks that get added late.
@@ -96,6 +136,7 @@ export async function startCall(opts) {
     remoteAudio.srcObject = null; remoteAudio.remove();
     clearInterval(guard); guard = null;
     document.removeEventListener("visibilitychange", onVis); document.removeEventListener("visibilitychange", onVisWake); clearTimeout(micTimer);
+    removeLeaveGuards();
     active = false;
   };
   // The phone or browser can silence the microphone mid-call (another app or notification grabbing audio, a
@@ -203,8 +244,9 @@ export async function startCall(opts) {
       const patch = { ended_at: endedAt.toISOString(), answered: !!answeredAt };
       if (answeredAt) patch.duration_sec = Math.max(0, Math.round((endedAt - answeredAt) / 1000));
       if (transcribe && answeredAt && lines === 0) { patch.transcribed = false; patch.skip_reason = "stt_failed"; }
+      else if (transcribe && !answeredAt) patch.transcribed = false; // nobody picked up: there is nothing to transcribe or summarize
       await supabase.from("calls").update(patch).eq("id", callId);
-      if (transcribe && lines >= 4) {
+      if (transcribe && lines >= 1) { // every transcribed call gets a summary (short ones are noted in code by call-summary)
         panel.summary("Summarizing the call…");
         const { data } = await supabase.functions.invoke("call-summary", { body: { call_id: callId } });
         if (data?.summary) { panel.summary(data.summary); opts.onSummary?.(callId); }
@@ -224,8 +266,7 @@ export async function startCall(opts) {
   async function notConnected(c) {
     if (finished) return;
     finished = true;
-    const cause = [c?.cause, c?.causeCode ?? c?.sipCode].filter((x) => x != null && x !== "").join(" ");
-    if (callId) await supabase.from("calls").update({ ended_at: new Date().toISOString(), transcribed: false, skip_reason: ("not_connected " + cause).trim().slice(0, 80) }).eq("id", callId);
+    if (callId) await supabase.from("calls").update({ ended_at: new Date().toISOString(), transcribed: false, skip_reason: "not_connected" }).eq("id", callId);
     cleanupMedia(); panel.close();
     showNotice("The in-app call couldn't connect, so nothing was recorded for this contact. You can call from your phone instead.", {
       title: "Call didn't connect", actionLabel: "Call from my phone",
@@ -242,11 +283,17 @@ export async function startCall(opts) {
 
   try {
     try { mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
-    catch { await logNative(profile, dial, to, dial.state, "mic_denied", method); cleanupMedia(); panel.close(); opts.fallbackTel(phone); return; }
+    catch (err) {
+      const why = micProblem(err);
+      await logNative(profile, dial, to, dial.state, why.reason, method); cleanupMedia(); panel.close(); opts.fallbackTel(phone);
+      explainFallback(why); // the call itself goes ahead on the phone's dialer; this says why it has no transcript and how to fix it
+      return;
+    }
     document.addEventListener("visibilitychange", onVis); document.addEventListener("visibilitychange", onVisWake); onVisWake();
     watchMic();
 
     const { data: t, error: te } = await withTimeout(supabase.functions.invoke("telnyx-token", { body: { to_number: to, owner_state: dial.state || null } }), 8000, "token");
+    if (te?.context?.status === 403) { cleanupMedia(); panel.close(); active = false; finished = true; showNotice("Test app: calls limited to the test number", { title: "Test app" }); return; }
     if (te || !t) throw new Error("token");
     if (t.decision === "native") { await logNative(profile, dial, to, dial.state, "unknown_state", method); cleanupMedia(); panel.close(); opts.fallbackTel(phone); return; }
     transcribe = t.decision === "record";
@@ -296,7 +343,9 @@ export async function startCall(opts) {
         // Ended without ever ringing or being answered = the call never got out (phone service problem, number
         // refused). Say so and offer the phone's own dialer instead of calling it "No answer".
         if (!answeredAt && !ringing && !finished) { await notConnected(c); return; }
-        finish(answeredAt ? "Call ended" : "No answer");
+        const unanswered = !answeredAt && !finished;
+        await finish(answeredAt ? "Call ended" : "No answer");
+        if (unanswered) opts.onNoAnswer?.(); // rang out (or the caller gave up while it rang): nobody picked up
       }
     });
     client.connect();

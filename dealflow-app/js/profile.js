@@ -1,4 +1,4 @@
-import { loadTeamScopeAccounts, groupsByTeam, teamIdsOf } from "./teamScope.js";
+import { loadTeamScopeAccounts, groupsByTeam, teamIdsOf, withoutAi } from "./teamScope.js";
 import { loadTodaysCallbacks } from "./callbackBanners.js";
 import { toE164 } from "./phoneUtil.js";
 import { supabase } from "./supabaseClient.js";
@@ -195,6 +195,8 @@ const els = {
   upcomingEventFrame: document.getElementById("upcomingEventFrame"),
   upcomingEventOverlayClose: document.getElementById("upcomingEventOverlayClose"),
 };
+// Wired first: Log out must work even while the page is still loading below.
+els.profileSignOutBtn?.addEventListener("click", signOut);
 
 // Opens a client (deep-linked straight to its Timeline, same URL the old
 // window.location.href navigation used) inside the fullscreen iframe overlay
@@ -1653,7 +1655,13 @@ function handleDeleteTeam(teamId) {
 function handleDeleteAccount(memberId, memberName) {
   const textEl = document.querySelector("#confirmDeleteAccountModal .help-text");
   if (textEl) {
-    textEl.textContent = `${memberName || "Their"} clients and dials will be reassigned to you. This cannot be undone.`;
+    const who = memberName ? `${memberName}'s` : "Their";
+    const say = (mail) => { textEl.textContent = `${who} clients, dials and email sequence work will be reassigned to you. ${mail} This cannot be undone.`; };
+    say("Their email accounts are removed with the account, and so is any email already queued from them.");
+    supabase.from("email_accounts").select("id", { count: "exact", head: true }).eq("owner_id", memberId).then(({ count, error }) => {
+      if (error || count == null) return;
+      say(count ? `Their ${count} email account${count === 1 ? "" : "s"} will be removed with the account, and so will any email queued from ${count === 1 ? "it" : "them"}.` : "They have no email accounts.");
+    }).catch(() => {});
   }
   openConfirmModal(els.confirmDeleteAccountModal, "confirmDeleteAccountYesBtn", "confirmDeleteAccountNoBtn", async () => {
     const { data, error } = await supabase.functions.invoke("admin-delete-account", {
@@ -1963,9 +1971,14 @@ async function loadCallsChart() {
   })();
   let finalCounts, finalToday;
   if (failed) {
-    if (!isNetworkError(failed)) return showError(els.errorBox, failed);
+    // say so where the number would be (the red box at the top is easy to miss), with a retry
+    const sayFailed = () => {
+      els.callsThisWeekText.innerHTML = `Couldn't load this week's count. <button type="button" id="callsRetryBtn" class="inline-retry">Retry</button>`;
+      document.getElementById("callsRetryBtn")?.addEventListener("click", () => { els.callsThisWeekText.textContent = "Loading…"; loadCallsChart(); });
+    };
+    if (!isNetworkError(failed)) { sayFailed(); return; }
     const cached = cacheGet(cacheKey);
-    if (!cached) return showOfflineNotice(false);
+    if (!cached) { sayFailed(); return showOfflineNotice(false); }
     finalCounts = cached.counts;
     finalToday = cached.todayCount;
     showOfflineNotice(true);
@@ -2137,7 +2150,8 @@ async function loadCallbacksToday() {
   }
   els.callbacksTodayBox.innerHTML = rows
     .map((r) => {
-      const time = new Date(r.callback_at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+      const time = new Date(r.callback_at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
+        + (r.overdue ? " (overdue, " + new Date(r.callback_at).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }) + ")" : "");
       const past = new Date(r.callback_at).getTime() < Date.now() - 30 * 60 * 1000;
       return `
       <button type="button" class="upcoming-event-row callback-row${past ? " is-past" : ""}" data-dial-id="${r.id}">
@@ -2192,7 +2206,16 @@ async function loadUpcomingEvents() {
   // Skip the auto-inserted "Client created" entry (never a real event to
   // follow up on) and anything already checked off as happened on the
   // client's own Timeline — once confirmed there, it's done, not upcoming.
-  const rows = eventRows.filter((r) => r.event_type !== "created" && !r.confirmed);
+  // Intro calls whose date has passed without being confirmed (last 30 days, time known): shown first as "Did it happen?".
+  const monthAgo = new Date(startOfToday); monthAgo.setDate(monthAgo.getDate() - 30);
+  const { data: lateData } = await supabase
+    .from("client_events")
+    .select("id, event_type, event_date, details, confirmed, client_id, clients!client_events_client_id_fkey!inner(id, full_name, created_by)")
+    .eq("event_type", "intro_call").eq("confirmed", false)
+    .gte("event_date", monthAgo.toISOString()).lt("event_date", startOfToday.toISOString())
+    .in("clients.created_by", [...ids, ...extraIds]).order("event_date", { ascending: false });
+  const lateRows = (lateData || []).filter((r) => !r.details?.time_pending).map((r) => ({ ...r, needsConfirm: true }));
+  const rows = [...lateRows, ...eventRows.filter((r) => r.event_type !== "created" && !r.confirmed)];
   if (!rows.length) {
     els.upcomingEventsBox.innerHTML = `<div class="empty-state">No upcoming events.</div>`;
     return;
@@ -2204,10 +2227,12 @@ async function loadUpcomingEvents() {
       const name = c.full_name || "";
       const typeLabel = UPCOMING_EVENT_TYPE_LABELS[r.event_type] || r.event_type;
       const hasTime = !!r.details?.time;
+      const pending = !!r.details?.time_pending;
+      const when = pending ? "time to be set" : fmtEventDateTime(r.event_date, hasTime);
       return `
-      <button type="button" class="upcoming-event-row" data-client-id="${r.client_id}">
+      <button type="button" class="upcoming-event-row${r.needsConfirm ? " is-past" : ""}" data-client-id="${r.client_id}">
         <div class="upcoming-event-name">${escapeHtml(name)}</div>
-        <div class="upcoming-event-meta">${escapeHtml(typeLabel)} · ${fmtEventDateTime(r.event_date, hasTime)}</div>
+        <div class="upcoming-event-meta">${escapeHtml(typeLabel)} · ${escapeHtml(when)}${r.needsConfirm ? " · Did it happen? Tap to confirm" : ""}</div>
       </button>`;
     })
     .join("");
@@ -2232,7 +2257,6 @@ els.teamsCloseBtn.addEventListener("click", () => {
   els.teamsAddMenu.classList.add("hidden");
   unlockPageScroll();
 });
-els.profileSignOutBtn.addEventListener("click", signOut);
 
 // ---------------------------------------------------------------------------
 // Weekly survey (intern-only) — replaces the old external Google Form link.
@@ -2597,7 +2621,7 @@ if (isAdminSync || isTeamLeadSync) {
       // place, filter or no filter.
       if (isAdminSync) {
         const { data, error } = await supabase.from("profiles").select("id, full_name, role, team_id").order("full_name", { ascending: true });
-        return error ? [] : data || [];
+        return error ? [] : withoutAi(data);
       }
       return loadTeamScopeAccounts(profile);
     },
@@ -2609,7 +2633,7 @@ if (isAdminSync || isTeamLeadSync) {
     getTeams: groupsByTeam(profile, isAdminSync)
       ? async () => {
           const { data, error } = await supabase.from("teams").select("id, name").order("sort_order", { ascending: true });
-          return error ? [] : data || [];
+          return error ? [] : withoutAi(data);
         }
       : undefined,
     onChange: async () => {
@@ -2657,3 +2681,4 @@ if (isAdminSync || isTeamLeadSync) {
 showCallsView("outreach");
 loadUpcomingEvents();
 loadCallbacksToday();
+

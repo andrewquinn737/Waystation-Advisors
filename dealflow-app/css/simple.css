@@ -1,0 +1,51 @@
+/* Simplified CRM (docs/CRM_DESIGN.md section 1). Loaded by js/auth.js on every page. Uses the style.css tokens, so light and
+   dark both work. auth.js puts role-intern / role-team_lead / role-admin on <body> (independent leads count as intern). */
+
+/* ---- Nav: labelled tabs on phones ---- */
+.bottom-tabbar a { flex-direction: column; gap: 2px; padding: 7px 2px; min-height: 48px; }
+.bottom-tabbar .tab-label { font-size: 11px; font-weight: 600; line-height: 1.1; }
+
+@media (hover: hover) { .btn.secondary:hover { background: var(--gold-soft); color: var(--text); } }
+
+/* ---- Interns: less chrome ---- */
+body.role-intern #seqPanel,
+body.role-intern .dial-contacted-today-display,
+body.role-intern .seq-stop-btn { display: none !important; }
+/* Calls: no triangle menu for interns (leads and admins keep it). The gear stays for everyone: it holds Advanced settings (Autodial, call recording, transcript calling). */
+body.role-intern[data-page="dials.html"] #pageMenuToggle,
+/* Inbox: no gear (sync, folders, select) and no mailbox picker */
+body.role-intern[data-page="messages.html"] #pageSettingsBtn,
+body.role-intern[data-page="messages.html"] #menuMailboxesBtn { display: none !important; }
+
+/* ---- One place for each setting ---- */
+/* Sellers/Buyers and Accounts visible: on Calls for admins and team leads (Mason, 2026-11-23; shown by js/dials.js), not on Inbox */
+body[data-page="messages.html"] #dealSideToggleBtn,
+body[data-page="messages.html"] #menuAccountsVisibleBtn { display: none !important; }
+
+/* ---- Narrow desktop windows (a browser resized to phone width; real phones get the bottom tab bar instead) ----
+   The top bar used to run ~200px past the screen: brand + 5 links + name + role + Log out. Wrap it and trim the extras. */
+@media (max-width: 720px) {
+  html.is-desktop-device .topnav-bar { flex-wrap: wrap; gap: 6px 10px; padding: 8px 12px; }
+  html.is-desktop-device .topnav-bar .brand { display: none; }
+  html.is-desktop-device .topnav-bar .links { gap: 10px; flex: 1 1 100%; order: 2; flex-wrap: wrap; }
+  html.is-desktop-device .topnav-bar .who { flex: 1 1 100%; order: 1; min-width: 0; justify-content: space-between; gap: 8px; }
+  html.is-desktop-device .topnav-bar .who > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; }
+  html.is-desktop-device .topnav-bar .who .role-badge { flex: 0 0 auto; }
+}
+
+/* Touch: header icon buttons (search / gear) get a 44px hit area */
+@media (pointer: coarse), (max-width: 720px) { .page-header-settings { width: 44px; height: 44px; } }
+
+/* Popups that open on top of the company card (callback time, intro call) dim it harder so its buttons don't read as live */
+#callbackTimeModal, #introCallModal { background: rgba(20,22,28,.72); }
+
+/* Floating compose button sits above the tab bar (40) but below popups (50), so it never covers a modal */
+.compose-fab { z-index: 45; }
+
+/* Reports tables scroll sideways inside their box on narrow screens instead of being cut off */
+#reportsTableWrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+
+/* Unread count on the Inbox tab (js/auth.js sets data-unread) */
+#topnav a[data-unread]::after { content: attr(data-unread); margin-left: 6px; min-width: 18px; padding: 0 6px; border-radius: 999px; background: var(--tone); color: #fff; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; display: inline-block; vertical-align: middle; }
+.bottom-tabbar a { position: relative; }
+.bottom-tabbar a[data-unread]::after { position: absolute; top: 4px; left: 50%; margin-left: 8px; }
