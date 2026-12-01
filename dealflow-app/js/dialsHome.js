@@ -1,6 +1,5 @@
-// Dials home: ONE call sheet sorted by priority, under a one-line Emails bar.
-//   Bar:   status only: "X of Y sent today · next 2:14pm" (email_queue_status). Launching/reviewing emails is on campaigns.html (admins).
-//   Sheet: eleven priority groups built from my_followups (groups 1-2) and the list's dials (groups 3-11); a company shows once,
+// Dials home: ONE call sheet sorted by priority.
+//   Sheet: priority groups built from my_followups (groups 1-2) and the list's dials (groups 3-11); a company shows once,
 //          in the highest group it qualifies for. dials.js owns the list data and the company card; this file owns the sheet.
 import { supabase } from "./supabaseClient.js";
 import { escapeHtml as esc } from "./clientForm.js";
@@ -18,16 +17,18 @@ const dayDiff = (a, b) => Math.round((Date.parse(a) - Date.parse(b)) / 86400000)
 
 
 // Priority groups, top to bottom. Number + label carry the meaning; colour (css/dialsHome.css) is only a faint 3px stripe.
+// n is the internal group id (CSS stripe colour); the number on screen is the position in the list this person sees.
+// Busy callbacks share "Callback - Interested"; a finished sequence shares "No Response". "In sequence" is admins only.
 const GROUPS = [
-  { n: 1, label: "Past due" }, { n: 2, label: "Due today" }, { n: 3, label: "Not called yet" }, { n: 4, label: "Intro calls" },
-  { n: 5, label: "Callback · Interested" }, { n: 6, label: "Callback · Busy" }, { n: 7, label: "No response" },
-  { n: 8, label: "In sequence", closed: true }, // emailing or in the 3-step call follow-up; nothing due yet (shows the next step + date)
-  { n: 9, label: "Finished sequence", closed: true }, { n: 10, label: "Dead number", closed: true }, { n: 11, label: "Not interested", closed: true },
+  { n: 1, label: "Overdue Calls" }, { n: 2, label: "Call Today" }, { n: 3, label: "Call Whenever" }, { n: 4, label: "Intro Calls" },
+  { n: 5, label: "Callback - Interested" }, { n: 7, label: "No Response" },
+  { n: 8, label: "In sequence", adminOnly: true }, // emailing or in the 3-step call follow-up; nothing due yet (shows the next step + date)
+  { n: 10, label: "Dead Number" }, { n: 11, label: "Not Interested" },
 ];
 const byName = (a, b) => (a.d.company_name || a.d.full_name || "").localeCompare(b.d.company_name || b.d.full_name || "", undefined, { sensitivity: "base" });
 const byCallback = (a, b) => (a.d.callback_at ? Date.parse(a.d.callback_at) : Infinity) - (b.d.callback_at ? Date.parse(b.d.callback_at) : Infinity) || byName(a, b);
 const byNext = (a, b) => String(a.next?.due_on || "9999").localeCompare(String(b.next?.due_on || "9999")) || byName(a, b);
-const SORT = { 1: null, 2: null, 4: byCallback, 5: byCallback, 6: byCallback, 8: byNext };
+const SORT = { 1: null, 2: null, 4: byCallback, 5: byCallback, 8: byNext };
 const sameDay = (a, b) => a.toDateString() === b.toDateString();
 function callbackText(iso) {
   const d = new Date(iso), now = new Date(), day = 86400000;
@@ -38,7 +39,9 @@ function callbackText(iso) {
 }
 
 export function initDialsHome({ profile, getList, getDials, openCard, isSheet, isHidden, rowIcons, wireIcons, loadFailed, loadFailedHtml }) {
-  let tasks = [], taskDials = [], followErr = "", firstLoadDone = false, slowLoad = false, queue = null, queueErr = false;
+  let tasks = [], taskDials = [], followErr = "", firstLoadDone = false, slowLoad = false;
+  const isAdmin = profile?.role === "admin";
+  const myGroups = GROUPS.filter((g) => !g.adminOnly || isAdmin).map((g, i) => ({ ...g, num: i + 1 }));
   let nextByDial = new Map(); // dial_id -> its next upcoming step (for group 8 "In sequence")
   let emptyText = "You're all caught up.", groups = [], allLists = false, otherCount = 0; // follow-ups from other tabs are hidden unless allLists
   const tz = validTz(profile?.timezone) ? profile.timezone : TZ;
@@ -80,10 +83,10 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
     const running = seq && (d.seq_state === "active" || d.seq_state === "awaiting_copy");
     if (st === "intro_call_scheduled") return 4;
     if (st === "callback_interested") return 5;
-    if (st === "busy_callback") return 6;
-    if (running) return 8; // in sequence, nothing due today (due steps were already placed in groups 1-2)
+    if (st === "busy_callback") return 5;
+    if (running) return isAdmin ? 8 : 0; // in sequence, nothing due today (due steps were already placed in groups 1-2)
     // A sequence that ran its course without reaching the owner (email 5-step or the 3-step call follow-up)
-    if (seq && d.seq_state === "completed" && (st === "no_response" || st === "uncontacted")) return 9;
+    if (seq && d.seq_state === "completed" && (st === "no_response" || st === "uncontacted")) return 7;
     if (st === "no_response") return 7;
     if (st === "unable_to_contact") return 10;
     if (st === "not_interested") return 11;
@@ -93,7 +96,7 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
   function buildGroups() {
     otherCount = 0;
     const today = localDate(tz), list = getList(), mine = list ? getDials().filter((d) => d.list_id === list.id) : [];
-    const cur = new Map(mine.map((d) => [d.id, d])), buckets = GROUPS.map(() => []), placed = new Set();
+    const cur = new Map(mine.map((d) => [d.id, d])), buckets = new Map(myGroups.map((g) => [g.n, []])), placed = new Set();
     // groups 1-2: one row per company, from its most urgent open task (replies first)
     const per = new Map();
     for (const t of tasks) (per.get(t.dial_id) || per.set(t.dial_id, []).get(t.dial_id)).push(t);
@@ -103,7 +106,7 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
       if (list && !allLists && d.list_id !== list.id) { otherCount++; continue; } // Past due / Due today belong to the tab you are in
       const late = ts.filter((t) => t.due_on && t.due_on < today), pool = late.length ? late : ts;
       const t = pool.slice().sort((a, b) => rank(a) - rank(b) || String(a.due_on).localeCompare(String(b.due_on)))[0];
-      buckets[late.length ? 0 : 1].push({ d, t, late: late.length ? dayDiff(today, t.due_on) : 0 });
+      buckets.get(late.length ? 1 : 2).push({ d, t, late: late.length ? dayDiff(today, t.due_on) : 0 });
       placed.add(id);
     }
     // A callback promised to an owner: missed ones go to Past due (oldest first), the rest of today's to Due today (by time), ahead of the tasks.
@@ -116,14 +119,14 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
       else continue;
       placed.add(d.id);
     }
-    buckets[0].unshift(...missed.sort((a, b) => a.cb - b.cb));
-    buckets[1].unshift(...laterToday.sort((a, b) => a.cb - b.cb));
+    buckets.get(1).unshift(...missed.sort((a, b) => a.cb - b.cb));
+    buckets.get(2).unshift(...laterToday.sort((a, b) => a.cb - b.cb));
     for (const d of mine) {
       if (placed.has(d.id) || (isHidden && isHidden(d))) continue;
-      const g = groupFor(d); if (g) buckets[g - 1].push(g === 8 ? { d, next: nextByDial.get(d.id) } : { d });
+      const g = groupFor(d); if (g && buckets.has(g)) buckets.get(g).push(g === 8 ? { d, next: nextByDial.get(d.id) } : { d });
     }
-    return GROUPS.map((g, i) => {
-      const items = buckets[i], sort = SORT[g.n] === undefined ? byName : SORT[g.n];
+    return myGroups.map((g) => {
+      const items = buckets.get(g.n), sort = SORT[g.n] === undefined ? byName : SORT[g.n];
       if (sort) items.sort(sort); // groups 1-2 keep the task order (replies first, then oldest due)
       if (g.n === 3) { const nop = (x) => (!x.d.mobile_phone && !x.d.company_phone ? 1 : 0); items.sort((a, b) => nop(a) - nop(b)); } // companies with no phone number go last (stable)
       return { ...g, items };
@@ -177,6 +180,7 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
     mail: SV("M4 6h16v12H4zM4 7l8 6 8-6", 16),
     check: SV("M5 12.5l4.5 4.5L19 7.5", 20),
   };
+  const WARN = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" d="M12 3 2 21h20L12 3z"/><path stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M12 10v5M12 18v.01"/></svg>`;
   const goLabel = (ic, text) => `${IC[ic]}<span>${text}</span>`;
   function actionHtml(t, d) {
     const first = esc(String(d.full_name || "").trim().split(/\s+/)[0] || "");
@@ -207,7 +211,7 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
   function sectionHtml(g) {
     const open = isOpen(g);
     return `<section class="dh-grp dh-g${g.n}${open ? " open" : ""}" data-g="${g.n}">
-      <button type="button" class="dh-gh" aria-expanded="${open}"><i class="dh-num">${g.n}</i><span class="dh-gl">${esc(g.label)} · ${g.items.length}</span><span class="dh-chev" aria-hidden="true"></span></button>
+      <button type="button" class="dh-gh" aria-expanded="${open}"><i class="dh-num">${g.num}</i><span class="dh-gl">${esc(g.label)}</span><span class="dh-chev" aria-hidden="true"></span></button>
       <div class="dh-gb">${open ? bodyHtml(g) : ""}</div></section>`;
   }
   function mountRows(root) { if (wireIcons) wireIcons(root); }
@@ -220,7 +224,9 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
     if (!firstLoadDone && !slowLoad && getList()) { w.innerHTML = skeletonSheetHtml(); return; }
     groups = buildGroups();
     const err = followErr ? `<div class="dh-empty">${esc(followErr)} <button type="button" class="dh-link" data-retry>Retry</button></div>` : !firstLoadDone ? `<div class="dh-empty" aria-live="polite">Loading follow-ups...</div>` : "";
-    const scope = otherCount || allLists ? `<div class="dh-scope">${allLists ? "Follow-ups from all your lists" : `${otherCount} follow-up${otherCount === 1 ? "" : "s"} due in other lists`} <button type="button" class="dh-link" data-scope>${allLists ? "Only this tab" : "Show all lists"}</button></div>` : "";
+    // Follow-ups due in your other lists: a warning icon + the count as one button that brings them onto this sheet (Overdue Calls / Call Today).
+    const scope = allLists ? `<div class="dh-scope"><button type="button" class="dh-warn-btn dh-warn-off" data-scope aria-label="Show only this list's follow-ups">Only this list</button></div>`
+      : otherCount ? `<div class="dh-scope"><button type="button" class="dh-warn-btn" data-scope aria-label="${otherCount} follow-up${otherCount === 1 ? "" : "s"} due in your other lists. Show them">${WARN}<span>${otherCount}</span></button></div>` : "";
     w.innerHTML = err + scope + (groups.length ? groups.map(sectionHtml).join("") : followErr || !firstLoadDone ? "" : `<div class="dh-empty dh-done">${esc(emptyText)}</div>`);
     mountRows(w);
   }
@@ -233,7 +239,10 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
   }
   const cardClick = (e) => {
     if (e.target.closest("[data-retry]")) return loadFollowups();
-    if (e.target.closest("[data-scope]")) { allLists = !allLists; return renderSheet(); }
+    if (e.target.closest("[data-scope]")) {
+      allLists = !allLists; if (allLists) { openState.set(1, true); openState.set(2, true); }
+      renderSheet(); if (allLists) wrap().querySelector('[data-g="1"], [data-g="2"]')?.scrollIntoView({ behavior: "smooth", block: "start" }); return;
+    }
     if (e.target.closest("[data-stop], .contact-actions")) return;
     const more = e.target.closest("[data-more]");
     if (more) { const n = +more.dataset.more; shown.set(n, (shown.get(n) || PAGE) + PAGE); return redrawGroup(n); }
@@ -257,36 +266,6 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
   $("dialsTableWrap").addEventListener("click", (e) => { if (isSheet()) cardClick(e); });
   $("dialsTableWrap").addEventListener("keydown", (e) => { if (isSheet() && (e.key === "Enter" || e.key === " ") && e.target.matches("[data-d]")) { e.preventDefault(); e.target.click(); } });
 
-  // ---- Emails bar: status only (people with no mailbox don't see it) ---------------------------------------------
-  async function loadQueue() {
-    const { data, error } = await supabase.rpc("email_queue_status", { p_owner: profile.id });
-    queueErr = !!error; queue = error ? null : (Array.isArray(data) ? data[0] : data) || null;
-    renderEmails();
-  }
-  // Plain-English email status for the person's mailboxes, e.g.
-  //   "Emails: 13 sent today (daily limit 40) · 13 scheduled, first tomorrow at 6:00 AM MST"
-  function queueLine() {
-    if (queueErr || !queue || !(queue.mailboxes || []).length) return "";
-    const sent = queue.sent_today ?? 0, cap = queue.capacity_today, sched = queue.scheduled_count ?? 0;
-    const parts = [`Emails: ${sent} sent today${cap ? ` (daily limit ${cap})` : ""}`];
-    if (sched && queue.next_send_at) {
-      const at = new Date(queue.next_send_at), day = (d) => d.toLocaleDateString("en-CA", { timeZone: tz });
-      const time = at.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz });
-      const zone = at.toLocaleTimeString("en-US", { timeZone: tz, timeZoneName: "short" }).split(" ").pop() || "";
-      const today = day(new Date()), tomorrow = day(new Date(Date.now() + 86400000));
-      const when = day(at) === today ? "today" : day(at) === tomorrow ? "tomorrow" : at.toLocaleDateString("en-US", { weekday: "long", timeZone: tz });
-      parts.push(`${sched} scheduled, ${sched === 1 ? "sending" : "first"} ${when} at ${time} ${zone}`);
-    } else parts.push("none scheduled");
-    return parts.join(" · ");
-  }
-  function renderEmails() {
-    const bar = $("dhBar"); if (!bar) return;
-    const line = queueLine();
-    bar.hidden = !line;
-    bar.textContent = line;
-  }
-
-
   // ---- public ---------------------------------------------------------------------------------------------------
   const api = {
     // Open the company card (so the outcome can be logged straight after a call) in the order shown on screen.
@@ -294,7 +273,6 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
     dialById: (id) => taskDials.find((d) => d.id === id) || null,
     openCall(id) { const set = visibleDials(); openCard(set, set.findIndex((x) => x.id === id)); },
     refreshFollowups: loadFollowups,
-    refreshEmails: renderEmails,
     renderSheet,
     // Autodial's running order: the call-ready rows of Past due, Due today and Not called yet, in the order shown on the sheet.
     // `kind` says which number the sequence wants: "call" = the owner's mobile, "call_company" = the office line. A callback
@@ -316,8 +294,8 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
     callTaskFor: (dialId) => tasks.find((t) => t.dial_id === dialId && CALL_KINDS.includes(t.kind)) || null,
     taskDone(id) { tasks = tasks.filter((t) => t.id !== id); if (isSheet()) renderSheet(); },
   };
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) { loadFollowups(); loadQueue(); } });
-  loadFollowups(); loadQueue();
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) loadFollowups(); });
+  loadFollowups();
   setTimeout(() => { if (!firstLoadDone) { slowLoad = true; if (isSheet()) renderSheet(); } }, 3000); // slow follow-ups: show the companies now with a "Loading follow-ups..." line instead of a blank skeleton
   return api;
 }
