@@ -61,10 +61,10 @@
   #dialsTableWrap .list-table { display: none; }
   #dialsTableWrap .mobile-list { display: block; }
 }
-/* Names: two lines instead of a cut-off ellipsis on narrow rows (a Done check + a 104px button leave little room) */
-@media (max-width: 480px) {
-  .dh-row .mc-name { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-}
+/* Every row on the call list is the same size: one line each for name, status and person, fixed height (full name in the card). */
+.dh-row { box-sizing: border-box; height: 76px; min-height: 76px; align-items: center; overflow: hidden; }
+.dh-row .mc-main { min-width: 0; display: flex; flex-direction: column; justify-content: center; }
+.dh-row .mc-name, .dh-row .mc-sub, .dh-row .dh-meta, .dh-row .dh-meta.dh-wrap { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* Touch: 44px hit areas without changing how things look (icons get an invisible vertical halo; header icons and tab pills grow). */
 @media (pointer: coarse), (max-width: 720px) {
@@ -75,3 +75,8 @@
   .dial-tab { min-height: 44px; }
 }
 .dh-scope { font-size: 13px; color: var(--text-muted); padding: 2px 4px 8px; display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; }
+/* Follow-ups due in other lists: warning icon + count, one button (js/dialsHome.js renderSheet) */
+.dh-warn-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 14px; border: 1px solid color-mix(in srgb, var(--warn, #b26a00) 45%, transparent); border-radius: 10px;
+  background: color-mix(in srgb, var(--warn, #b26a00) 10%, transparent); color: var(--warn, #b26a00); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
+.dh-warn-btn.dh-warn-off { border-color: var(--border); background: none; color: var(--accent-text); font-weight: 600; }
+.dh-warn-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

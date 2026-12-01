@@ -184,8 +184,6 @@ const els = {
   menuAddNewBtn: document.getElementById("menuAddNewBtn"),
   menuImportBtn: document.getElementById("menuImportBtn"),
   menuSelectBtn: document.getElementById("menuSelectBtn"),
-  menuShowAllBtn: document.getElementById("menuShowAllBtn"),
-  menuShowAllLabel: document.getElementById("menuShowAllLabel"),
   menuSearchBtn: document.getElementById("menuSearchBtn"),
   dialsSearchBar: document.getElementById("dialsSearchBar"),
   dialsSearchInput: document.getElementById("dialsSearchInput"),
@@ -2501,7 +2499,6 @@ function updateProspectCount(count) {
 }
 
 function renderDialsTable() {
-  home?.refreshEmails();
   const sc = document.getElementById("dialsSearchCount");
   if (sc) { const q = dialSearchQuery.trim(); sc.classList.toggle("hidden", !q); if (q) { const n = visibleDials().length; sc.textContent = n === 1 ? "1 match" : `${n} matches`; } }
   if (dialsLoadFailed && currentListId) { els.dialsTableWrap.innerHTML = loadFailedHTML(); updateProspectCount(0); return; }
@@ -4106,16 +4103,8 @@ home = initDialsHome({
   }),
   wireIcons: (root) => { stopContactActionPropagation(root); wireQuickSendButtons(root); },
 });
-// Page menu: leads/admins can see every company in the list instead of only Backup numbers; interns get the short menu.
-if (isAdmin || isTeamLead) {
-  els.menuShowAllBtn.classList.remove("hidden");
-  els.menuShowAllBtn.addEventListener("click", () => {
-    showAll = !showAll;
-    els.menuShowAllLabel.textContent = showAll ? "Show call sheet" : "Show all companies";
-    closePageHeaderMenu();
-    renderDialsTable();
-  });
-} else {
+// Page menu: interns get the short menu. (The "Show all companies" / "Show call sheet" toggle was removed; search lists every company.)
+if (!(isAdmin || isTeamLead)) {
   els.menuSelectBtn.classList.add("hidden");
   els.menuCategoriesBtn.classList.add("hidden");
 }

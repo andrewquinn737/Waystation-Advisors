@@ -769,6 +769,15 @@ html.is-desktop-device .import-dials-drop-hint { display: block; }
 @media (hover: hover) { .upcoming-event-row:hover { background: var(--bg); } }
 .upcoming-event-name { font-size: 14px; font-weight: 700; }
 .upcoming-event-meta { font-size: 12px; color: var(--text-muted); }
+/* Rows and the empty state stay inside the box: long names / meta lines wrap instead of running out sideways */
+.upcoming-event-row { box-sizing: border-box; min-width: 0; flex-shrink: 0; }
+.upcoming-event-name, .upcoming-event-meta { max-width: 100%; overflow-wrap: anywhere; line-height: 1.35; }
+.upcoming-events-box > .empty-state { padding: 14px 8px; }
+/* Phones: the boxes use the full card width (not a 320px column), shorter so both fit on screen */
+@media (max-width: 600px) {
+  .upcoming-events-box { box-sizing: border-box; max-width: none; width: 100%; max-height: 240px; }
+  .upcoming-event-row { min-height: 44px; }
+}
 
 /* #upcomingEventOverlay (see profile.html/js) reuses .fullscreen-modal for
    its inset:0/z-index, just with an iframe filling the body instead of the
