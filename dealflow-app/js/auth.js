@@ -165,7 +165,10 @@ export async function requireSession() {
   // non-blocking (no `await`, so it doesn't hold up page load) — just
   // actually triggered now, with its error surfaced instead of silently
   // swallowed.
-  const deviceTimezone = defaultTimezone();
+  // Only US zones are stored (the DB trigger profiles_us_tz forces anything else to
+  // America/Denver); a device abroad keeps the profile on Mountain instead of re-writing it.
+  const rawTz = defaultTimezone();
+  const deviceTimezone = /^(America\/(New_York|Chicago|Denver|Phoenix|Los_Angeles|Anchorage|Juneau|Sitka|Yakutat|Nome|Metlakatla|Adak|Boise|Detroit|Menominee|Indiana\/.+|Kentucky\/.+|North_Dakota\/.+)|Pacific\/Honolulu)$/.test(rawTz) ? rawTz : "America/Denver";
   if (resolvedProfile.timezone !== deviceTimezone) {
     supabase
       .from("profiles")
