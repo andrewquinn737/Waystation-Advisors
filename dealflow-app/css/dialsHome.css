@@ -17,7 +17,7 @@
 .dh-grp { margin: 0; }
 .dh-gh { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; padding: 0 4px; border: 0; border-radius: 0;
   background: var(--bg); font: inherit; font-size: 13px; font-weight: 600; color: var(--text); text-align: left; cursor: pointer; }
-.dh-num { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--gc); color: var(--text-muted-strong); font-size: 11px; font-style: normal; font-weight: 600; }
+.dh-num { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 6px; box-sizing: border-box; border-radius: 10px; border: 1.5px solid var(--gc); color: var(--text-muted-strong); font-size: 11px; font-style: normal; font-weight: 600; }
 .dh-gl { flex: 1; min-width: 0; }
 .dh-chev { width: 7px; height: 7px; border-right: 1.5px solid var(--text-muted); border-bottom: 1.5px solid var(--text-muted); transform: rotate(-45deg); transition: transform .15s; margin: 0 6px 0 2px; }
 .dh-grp.open .dh-chev { transform: rotate(45deg); }
