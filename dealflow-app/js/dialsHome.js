@@ -211,7 +211,7 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
   function sectionHtml(g) {
     const open = isOpen(g);
     return `<section class="dh-grp dh-g${g.n}${open ? " open" : ""}" data-g="${g.n}">
-      <button type="button" class="dh-gh" aria-expanded="${open}"><i class="dh-num">${g.num}</i><span class="dh-gl">${esc(g.label)}</span><span class="dh-chev" aria-hidden="true"></span></button>
+      <button type="button" class="dh-gh" aria-expanded="${open}"><i class="dh-num" aria-label="${g.items.length} leads">${g.items.length}</i><span class="dh-gl">${esc(g.label)}</span><span class="dh-chev" aria-hidden="true"></span></button>
       <div class="dh-gb">${open ? bodyHtml(g) : ""}</div></section>`;
   }
   function mountRows(root) { if (wireIcons) wireIcons(root); }
