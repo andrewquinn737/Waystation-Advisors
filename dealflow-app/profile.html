@@ -191,6 +191,12 @@
            company name). Clicking a row opens that client with Timeline
            selected (see js/clients.js deep-link support and
            loadUpcomingEvents() in js/profile.js). -->
+      <!-- Intro calls whose time has passed and still need a result recorded (hidden when none). -->
+      <div class="profile-calls-section hidden" id="introResultsSection">
+        <p class="profile-calls-text">Intro calls to record <span class="pc-count" id="introResultsCount"></span></p>
+        <div class="upcoming-events-box" id="introResultsBox"></div>
+      </div>
+
       <div class="profile-calls-section" id="upcomingEventsSection">
         <p class="profile-calls-text">Upcoming events</p>
         <div class="upcoming-events-box" id="upcomingEventsBox"></div>
@@ -198,7 +204,7 @@
 
       <!-- Callbacks for today — dials with a callback time set today (the dial's Callback button); tapping one opens the dial. -->
       <div class="profile-calls-section" id="callbacksTodaySection">
-        <p class="profile-calls-text">Callbacks (today and overdue)</p>
+        <p class="profile-calls-text">Callbacks <span class="pc-count" id="callbacksTodayCount"></span></p>
         <div class="upcoming-events-box" id="callbacksTodayBox"></div>
       </div>
 

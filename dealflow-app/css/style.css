@@ -762,7 +762,7 @@ html.is-desktop-device .import-dials-drop-hint { display: block; }
   border-radius: 8px; padding: 6px;
 }
 .upcoming-event-row {
-  display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  display: flex; flex-direction: row; align-items: center; gap: 10px;
   width: 100%; text-align: left; background: none; border: 1px solid var(--border);
   border-radius: 8px; padding: 8px 10px; cursor: pointer; font-family: inherit; color: var(--text);
 }
@@ -771,7 +771,14 @@ html.is-desktop-device .import-dials-drop-hint { display: block; }
 .upcoming-event-meta { font-size: 12px; color: var(--text-muted); }
 /* Rows and the empty state stay inside the box: long names / meta lines wrap instead of running out sideways */
 .upcoming-event-row { box-sizing: border-box; min-width: 0; flex-shrink: 0; }
-.upcoming-event-name, .upcoming-event-meta { max-width: 100%; overflow-wrap: anywhere; line-height: 1.35; }
+.upcoming-event-text { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
+.upcoming-event-name, .upcoming-event-meta { display: block; max-width: 100%; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Right-hand chip: the time/date, "Missed · Dec 1" (warn) or "Record result" (action). */
+.upcoming-event-chip { flex-shrink: 0; font-size: 12px; font-weight: 600; color: var(--text-muted-strong); white-space: nowrap; }
+.upcoming-event-chip.is-warn { color: var(--warn); }
+.upcoming-event-chip.is-action { color: var(--tone-text); background: var(--tone-soft); border: 1px solid var(--tone); border-radius: 999px; padding: 3px 10px; }
+.pc-count { display: inline-block; min-width: 20px; padding: 0 6px; margin-left: 4px; border-radius: 10px; background: var(--tone-soft); color: var(--tone-text); font-size: 12px; font-weight: 600; text-align: center; line-height: 18px; }
+.pc-count:empty { display: none; }
 .upcoming-events-box > .empty-state { padding: 14px 8px; }
 /* Phones: the boxes use the full card width (not a 320px column), shorter so both fit on screen */
 @media (max-width: 600px) {
@@ -2105,8 +2112,6 @@ html.is-mobile-device .referral-add-btn { bottom: 60px; }
 .callback-field { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .callback-field-time { font-weight: 600; }
 /* Profile's "Callbacks for today" rows: ones more than 30 minutes ago are dimmed. */
-.callback-row.is-past .upcoming-event-name { opacity: .8; }  /* dim the name only: dimming the whole row put the warn-coloured time line at 3.9:1 */
-.callback-row.is-past .upcoming-event-meta { color: var(--warn); }
 
 /* Top-of-app callback banner (js/callbackBanners.js): ONE compact line, expands on tap. */
 .callback-banners { padding: 0 12px; }
