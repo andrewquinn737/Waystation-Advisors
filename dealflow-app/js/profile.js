@@ -98,6 +98,10 @@ const els = {
   menuCallsViewBtn: document.getElementById("menuCallsViewBtn"),
   upcomingEventsSection: document.getElementById("upcomingEventsSection"),
   upcomingEventsBox: document.getElementById("upcomingEventsBox"),
+  introResultsSection: document.getElementById("introResultsSection"),
+  introResultsBox: document.getElementById("introResultsBox"),
+  introResultsCount: document.getElementById("introResultsCount"),
+  callbacksTodayCount: document.getElementById("callbacksTodayCount"),
   callbacksTodayBox: document.getElementById("callbacksTodayBox"),
   avatarFileInput: document.getElementById("avatarFileInput"),
   avatarInitials: document.getElementById("avatarInitials"),
@@ -2087,20 +2091,6 @@ const UPCOMING_EVENT_TYPE_LABELS = {
   task: "Task",
 };
 
-function fmtEventDateTime(iso, hasTime) {
-  const d = new Date(iso);
-  const dateStr = d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-  // Once a time is chosen, event_date IS the real UTC instant for it (see
-  // openEventDetailsModal/js/eventTime.js in clients.js), so
-  // toLocaleTimeString here already shows it correctly converted to
-  // whichever device is viewing it — this used to always read as noon
-  // because event_date was unconditionally noon-anchored regardless of
-  // whether a time had actually been picked.
-  if (!hasTime) return `${dateStr}, No set time`;
-  const timeStr = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
-  return `${dateStr}, ${timeStr}`;
-}
-
 // Whichever account's Calendly link actually gets used for an intern's
 // intro call (see resolveCalendlyLink in js/mainAdmin.js — the intern's own
 // team lead's link if they have one, else the main admin's) should be able
@@ -2138,26 +2128,35 @@ async function extraIntroCallOwnerIds(alreadyCoveredIds) {
   return [];
 }
 
+// One Profile list row: name + one muted line on the left, a short chip on the right (time, date or action).
+function eventRowHtml({ cls = "", data = "", name, sub = "", chip = "", tone = "" }) {
+  return `<button type="button" class="upcoming-event-row ${cls}" ${data}>
+    <span class="upcoming-event-text"><span class="upcoming-event-name">${escapeHtml(name)}</span>${sub ? `<span class="upcoming-event-meta">${escapeHtml(sub)}</span>` : ""}</span>
+    ${chip ? `<span class="upcoming-event-chip${tone ? " is-" + tone : ""}">${escapeHtml(chip)}</span>` : ""}
+  </button>`;
+}
+
 // "Callbacks for today": dials whose callback time falls today for whichever account(s) are selected in Accounts
 // visible. Tapping one opens the dial (dials.html?dial=ID) to call them.
 async function loadCallbacksToday() {
   if (!els.callbacksTodayBox) return;
   const selected = await resolveSelectedAccounts();
   const rows = await loadTodaysCallbacks(selected.map((a) => a.id));
+  if (els.callbacksTodayCount) els.callbacksTodayCount.textContent = rows.length ? String(rows.length) : "";
   if (!rows.length) {
-    els.callbacksTodayBox.innerHTML = `<div class="empty-state">No callbacks scheduled for today.</div>`;
+    els.callbacksTodayBox.innerHTML = `<div class="empty-state">No callbacks today.</div>`;
     return;
   }
+  const today = new Date().toDateString();
   els.callbacksTodayBox.innerHTML = rows
     .map((r) => {
-      const time = new Date(r.callback_at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
-        + (r.overdue ? " (overdue, " + new Date(r.callback_at).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }) + ")" : "");
-      const past = new Date(r.callback_at).getTime() < Date.now() - 30 * 60 * 1000;
-      return `
-      <button type="button" class="upcoming-event-row callback-row${past ? " is-past" : ""}" data-dial-id="${r.id}">
-        <div class="upcoming-event-name">${escapeHtml(r.full_name || "Prospect")}</div>
-        <div class="upcoming-event-meta">${escapeHtml(time)}${r.company_name ? " · " + escapeHtml(r.company_name) : ""}</div>
-      </button>`;
+      const d = new Date(r.callback_at);
+      const time = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+      const chip = r.overdue
+        ? "Missed · " + (d.toDateString() === today ? time : d.toLocaleDateString(undefined, { month: "short", day: "numeric" }))
+        : time;
+      return eventRowHtml({ cls: "callback-row", data: `data-dial-id="${escapeHtml(r.id)}"`, name: r.full_name || "Prospect",
+        sub: r.company_name || "", chip, tone: r.overdue ? "warn" : "" });
     })
     .join("");
   els.callbacksTodayBox.querySelectorAll(".callback-row").forEach((row) => {
@@ -2214,27 +2213,35 @@ async function loadUpcomingEvents() {
     .eq("event_type", "intro_call").eq("confirmed", false)
     .gte("event_date", monthAgo.toISOString()).lt("event_date", startOfToday.toISOString())
     .in("clients.created_by", [...ids, ...extraIds]).order("event_date", { ascending: false });
-  const lateRows = (lateData || []).filter((r) => !r.details?.time_pending).map((r) => ({ ...r, needsConfirm: true }));
-  const rows = [...lateRows, ...eventRows.filter((r) => r.event_type !== "created" && !r.confirmed)];
+  const lateRows = (lateData || []).filter((r) => !r.details?.time_pending);
+  const rows = eventRows.filter((r) => r.event_type !== "created" && !r.confirmed);
+  const shortWhen = (r) => {
+    if (r.details?.time_pending) return "Time TBD";
+    const d = new Date(r.event_date);
+    const date = d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    return r.details?.time ? `${date}, ${d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })}` : date;
+  };
+
+  // Past intro calls with no result yet: their own short list with a clear action.
+  if (els.introResultsSection) {
+    els.introResultsSection.classList.toggle("hidden", !lateRows.length);
+    els.introResultsCount.textContent = lateRows.length ? String(lateRows.length) : "";
+    els.introResultsBox.innerHTML = lateRows
+      .map((r) => eventRowHtml({ data: `data-client-id="${escapeHtml(r.client_id)}"`, name: r.clients.full_name || "",
+        sub: "Intro call · " + shortWhen(r), chip: "Record result", tone: "action" }))
+      .join("");
+    els.introResultsBox.querySelectorAll(".upcoming-event-row[data-client-id]").forEach((row) => {
+      row.addEventListener("click", () => openUpcomingEventOverlay(row.dataset.clientId));
+    });
+  }
+
   if (!rows.length) {
     els.upcomingEventsBox.innerHTML = `<div class="empty-state">No upcoming events.</div>`;
     return;
   }
-
   els.upcomingEventsBox.innerHTML = rows
-    .map((r) => {
-      const c = r.clients;
-      const name = c.full_name || "";
-      const typeLabel = UPCOMING_EVENT_TYPE_LABELS[r.event_type] || r.event_type;
-      const hasTime = !!r.details?.time;
-      const pending = !!r.details?.time_pending;
-      const when = pending ? "time to be set" : fmtEventDateTime(r.event_date, hasTime);
-      return `
-      <button type="button" class="upcoming-event-row${r.needsConfirm ? " is-past" : ""}" data-client-id="${r.client_id}">
-        <div class="upcoming-event-name">${escapeHtml(name)}</div>
-        <div class="upcoming-event-meta">${escapeHtml(typeLabel)} · ${escapeHtml(when)}${r.needsConfirm ? " · Did it happen? Tap to confirm" : ""}</div>
-      </button>`;
-    })
+    .map((r) => eventRowHtml({ data: `data-client-id="${escapeHtml(r.client_id)}"`, name: r.clients.full_name || "",
+      sub: UPCOMING_EVENT_TYPE_LABELS[r.event_type] || r.event_type, chip: shortWhen(r) }))
     .join("");
 
   els.upcomingEventsBox.querySelectorAll(".upcoming-event-row[data-client-id]").forEach((row) => {
