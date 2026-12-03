@@ -1426,3 +1426,8 @@ $$;
 -- Reports ignore repeat accepted calls (migration reports_ignore_repeat_accepted_calls): get_buyer_outreach_chart and
 -- get_buyer_contacted_owners drop a call_status_changes row whose status is intro_call_scheduled when the dial's previous
 -- logged call already was intro_call_scheduled (a follow-up to an owner who had accepted, not a new acceptance).
+
+-- POWERDIALER (migration powerdialer_setting): profiles.powerdialer_enabled boolean not null default false. Dials > Advanced > Powerdialer
+-- (exclusive with Autodial): rings each owner's mobile down the list on its own until Stop, opening the company when someone picks up.
+-- Autodial/Powerdialer now remember where a run started (js/dials.js runOrder) so the next call comes from BELOW the one just finished
+-- instead of jumping back to the top of Overdue / Due today.

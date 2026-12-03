@@ -22,6 +22,14 @@ let primed = null; // an AudioContext unlocked inside a tap, for a call that sta
 export function isCallActive() {
   return active;
 }
+// Powerdialer helpers: is the live call one the owner has picked up, and a way to hang up a call that is still ringing.
+let activeAnswered = false, hangupCurrent = null;
+export function isCallAnswered() {
+  return active && activeAnswered;
+}
+export function hangupActiveCall() {
+  try { hangupCurrent?.(); } catch { /* ignore */ }
+}
 // Autodial starts its call right after a database save, i.e. a beat after the tap that chose the
 // category — so the audio context is created/unlocked inside that tap and reused by startCall.
 export function primeAudio() {
@@ -99,6 +107,8 @@ export async function startCall(opts) {
   });
 
 
+  hangupCurrent = () => { try { call?.hangup(); } catch { /* ignore */ } if (!call) finish("Call cancelled"); };
+
   // Leaving the page mid-call (Back, a nav tap, closing the tab) used to drop the call silently and leave its row open forever.
   // Now: the browser asks first; a tap on an in-app link asks "End the call?"; and if the page goes anyway the call row is closed
   // (end time, answered, length, end_reason = left_page). The dial gets no outcome, so it simply stays in the queue.
@@ -137,7 +147,7 @@ export async function startCall(opts) {
     clearInterval(guard); guard = null;
     document.removeEventListener("visibilitychange", onVis); document.removeEventListener("visibilitychange", onVisWake); clearTimeout(micTimer);
     removeLeaveGuards();
-    active = false;
+    active = false; activeAnswered = false; hangupCurrent = null;
   };
   // The phone or browser can silence the microphone mid-call (another app or notification grabbing audio, a
   // Bluetooth switch, the page being backgrounded). Say so on screen, and re-open the mic if it was cut off.
@@ -239,6 +249,7 @@ export async function startCall(opts) {
     let recorded = null;
     try { if (recorder) recorded = await recorder.stop(); } catch { /* ignore */ }
     cleanupMedia();
+    try { opts.onEnded?.({ answered: !!answeredAt }); } catch { /* ignore */ }
     if (recorded && callId && answeredAt) holdRecording(profile, callId, dial.id, recorded).then((saved) => { if (saved) opts.onRecordingSaved?.(); }, () => {});
     if (callId) {
       const patch = { ended_at: endedAt.toISOString(), answered: !!answeredAt };
@@ -268,6 +279,7 @@ export async function startCall(opts) {
     finished = true;
     if (callId) await supabase.from("calls").update({ ended_at: new Date().toISOString(), transcribed: false, skip_reason: "not_connected" }).eq("id", callId);
     cleanupMedia(); panel.close();
+    try { opts.onFailed?.(); } catch { /* ignore */ }
     showNotice("The in-app call couldn't connect, so nothing was recorded for this contact. You can call from your phone instead.", {
       title: "Call didn't connect", actionLabel: "Call from my phone",
       onAction: () => { opts.fallbackTel(phone); },
@@ -278,6 +290,7 @@ export async function startCall(opts) {
     finished = true;
     if (callId) await supabase.from("calls").update({ skip_reason: ringing ? null : reason, transcribed: false, ended_at: new Date().toISOString() }).eq("id", callId);
     cleanupMedia(); panel.close();
+    try { opts.onFailed?.(); } catch { /* ignore */ }
     if (!ringing) { opts.fallbackTel(phone); } else showNotice(label || "The call couldn't connect.", { title: "Call failed" });
   }
 
@@ -323,6 +336,7 @@ export async function startCall(opts) {
       if (st === "ringing" || st === "early") { ringing = true; panel.state("Ringing…"); markDialed(); }
       if (st === "active" && !answeredAt) {
         answeredAt = new Date(); ringing = true; startGuard(); markDialed();
+        activeAnswered = true; try { opts.onAnswered?.(); } catch { /* ignore */ }
         panel.state(transcribe ? "Transcribing" : "Connected"); panel.startTimer();
         // The owner's first words can arrive a beat after "active": keep nudging playback for a few seconds.
         let nudges = 0;
