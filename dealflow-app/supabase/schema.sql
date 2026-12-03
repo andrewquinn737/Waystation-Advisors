@@ -1431,3 +1431,6 @@ $$;
 -- (exclusive with Autodial): rings each owner's mobile down the list on its own until Stop, opening the company when someone picks up.
 -- Autodial/Powerdialer now remember where a run started (js/dials.js runOrder) so the next call comes from BELOW the one just finished
 -- instead of jumping back to the top of Overdue / Due today.
+-- (migration powerdialer_self_setting_allowlist) protect_profile_admin_fields(): every profiles column a user may change on their OWN row
+-- must be listed in its v_self array. 'powerdialer_enabled' is now in it; forgetting this makes the switch snap back for non-admins
+-- ("Only admins can change this setting"). Add any new per-user setting column there when you add the column.
