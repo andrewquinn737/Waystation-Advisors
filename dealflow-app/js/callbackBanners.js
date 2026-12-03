@@ -27,7 +27,7 @@ export async function loadTodaysCallbacks(userIds) {
   const past = new Date(start); past.setDate(past.getDate() - 14);
   const { data, error } = await supabase
     .from("dials")
-    .select("id, full_name, company_name, callback_at, contact_status, dial_lists!inner(deleted_at)")
+    .select("id, full_name, company_name, callback_at, callback_user_id, contact_status, dial_lists!inner(deleted_at)")
     .in("callback_user_id", userIds)
     .is("dial_lists.deleted_at", null)
     .gte("callback_at", past.toISOString())

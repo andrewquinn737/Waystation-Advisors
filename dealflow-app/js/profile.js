@@ -2091,41 +2091,11 @@ const UPCOMING_EVENT_TYPE_LABELS = {
   task: "Task",
 };
 
-// Whichever account's Calendly link actually gets used for an intern's
-// intro call (see resolveCalendlyLink in js/mainAdmin.js — the intern's own
-// team lead's link if they have one, else the main admin's) should be able
-// to see that intro call under Upcoming events too, even when the currently
-// selected Accounts visible filter would otherwise exclude that intern —
-// the meeting really does land on THEIR calendar. Scoped to intro_call
-// specifically, since that's the only event type ever routed through
-// someone else's Calendly link — every other meeting type is a plain
-// in-app date/time with no external calendar involved at all. Only ever
-// ADDS ids not already covered by `ids` — a team lead/main admin viewing
-// the default "Select all" pool (which already includes every intern) sees
-// no change; this only matters once Accounts visible has been narrowed.
-// Interns always book intro calls through someone else's Calendly link; an
-// independent lead only does so until they add their own.
-function routesThroughPartnerLink(a) {
-  return a.role === "intern" || (a.role === "independent_lead" && !a.calendly_link);
-}
-
-async function extraIntroCallOwnerIds(alreadyCoveredIds) {
-  if (isTeamLeadSync && profile.calendly_link && profile.team_id) {
-    const all = await loadAllAccountsForSelection();
-    // An independent lead with their own Calendly link books through that
-    // instead (see resolveCalendlyLink in js/mainAdmin.js) — not this lead's.
-    return all
-      .filter((a) => teamIdsOf(profile).includes(a.team_id) && routesThroughPartnerLink(a) && !alreadyCoveredIds.includes(a.id))
-      .map((a) => a.id);
-  }
-  if (profile.id === mainAdminId) {
-    const all = await loadAllAccountsForSelection();
-    const teamLeadCalendlyByTeam = new Map(all.filter((a) => a.role === "team_lead").map((a) => [a.team_id, a.calendly_link]));
-    return all
-      .filter((a) => routesThroughPartnerLink(a) && !alreadyCoveredIds.includes(a.id) && !teamLeadCalendlyByTeam.get(a.team_id))
-      .map((a) => a.id);
-  }
-  return [];
+// With more than one account selected, prefix a row's muted line with whose it is ("Brody Curtis · Intro call").
+function ownerLabeler(selected) {
+  if (selected.length < 2) return (_id, text) => text;
+  const names = new Map(selected.map((a) => [a.id, a.id === profile.id ? "You" : (a.full_name || "").split(" ")[0] + " " + ((a.full_name || "").split(" ").slice(1).join(" ")[0] || "")]));
+  return (id, text) => [names.get(id)?.trim(), text].filter(Boolean).join(" · ");
 }
 
 // One Profile list row: name + one muted line on the left, a short chip on the right (time, date or action).
@@ -2142,6 +2112,7 @@ async function loadCallbacksToday() {
   if (!els.callbacksTodayBox) return;
   const selected = await resolveSelectedAccounts();
   const rows = await loadTodaysCallbacks(selected.map((a) => a.id));
+  const ownerName = ownerLabeler(selected);
   if (els.callbacksTodayCount) els.callbacksTodayCount.textContent = rows.length ? String(rows.length) : "";
   if (!rows.length) {
     els.callbacksTodayBox.innerHTML = `<div class="empty-state">No callbacks today.</div>`;
@@ -2156,7 +2127,7 @@ async function loadCallbacksToday() {
         ? "Missed · " + (d.toDateString() === today ? time : d.toLocaleDateString(undefined, { month: "short", day: "numeric" }))
         : time;
       return eventRowHtml({ cls: "callback-row", data: `data-dial-id="${escapeHtml(r.id)}"`, name: r.full_name || "Prospect",
-        sub: r.company_name || "", chip, tone: r.overdue ? "warn" : "" });
+        sub: ownerName(r.callback_user_id, r.company_name || ""), chip, tone: r.overdue ? "warn" : "" });
     })
     .join("");
   els.callbacksTodayBox.querySelectorAll(".callback-row").forEach((row) => {
@@ -2168,12 +2139,13 @@ window.addEventListener("callbacks-changed", () => loadCallbacksToday());
 async function loadUpcomingEvents() {
   const selected = await resolveSelectedAccounts();
   const ids = selected.map((a) => a.id);
-  const extraIds = await extraIntroCallOwnerIds(ids);
+  // Each event shows only under the account that did the outreach (clients.created_by). Names show when several accounts are selected.
+  const ownerName = ownerLabeler(selected);
 
   const startOfToday = new Date();
   startOfToday.setHours(0, 0, 0, 0);
 
-  const cacheKey = "upcomingEvents_" + ids.join(",") + "|" + extraIds.join(",");
+  const cacheKey = "upcomingEvents_" + ids.join(",");
   const { data, error } = await supabase
     .from("client_events")
     .select("id, event_type, event_date, details, confirmed, client_id, clients!client_events_client_id_fkey!inner(id, full_name, created_by)")
@@ -2190,15 +2162,6 @@ async function loadUpcomingEvents() {
   } else {
     hideOfflineNotice();
     eventRows = data || [];
-    if (extraIds.length) {
-      const { data: extraData } = await supabase
-        .from("client_events")
-        .select("id, event_type, event_date, details, confirmed, client_id, clients!client_events_client_id_fkey!inner(id, full_name, created_by)")
-        .eq("event_type", "intro_call")
-        .gte("event_date", startOfToday.toISOString())
-        .in("clients.created_by", extraIds);
-      if (extraData?.length) eventRows = [...eventRows, ...extraData].sort((a, b) => new Date(a.event_date) - new Date(b.event_date));
-    }
     cacheSet(cacheKey, eventRows);
   }
 
@@ -2212,7 +2175,7 @@ async function loadUpcomingEvents() {
     .select("id, event_type, event_date, details, confirmed, client_id, clients!client_events_client_id_fkey!inner(id, full_name, created_by)")
     .eq("event_type", "intro_call").eq("confirmed", false)
     .gte("event_date", monthAgo.toISOString()).lt("event_date", startOfToday.toISOString())
-    .in("clients.created_by", [...ids, ...extraIds]).order("event_date", { ascending: false });
+    .in("clients.created_by", ids).order("event_date", { ascending: false });
   const lateRows = (lateData || []).filter((r) => !r.details?.time_pending);
   const rows = eventRows.filter((r) => r.event_type !== "created" && !r.confirmed);
   const shortWhen = (r) => {
@@ -2228,7 +2191,7 @@ async function loadUpcomingEvents() {
     els.introResultsCount.textContent = lateRows.length ? String(lateRows.length) : "";
     els.introResultsBox.innerHTML = lateRows
       .map((r) => eventRowHtml({ data: `data-client-id="${escapeHtml(r.client_id)}"`, name: r.clients.full_name || "",
-        sub: "Intro call · " + shortWhen(r), chip: "Record result", tone: "action" }))
+        sub: ownerName(r.clients.created_by, "Intro call · " + shortWhen(r)), chip: "Record result", tone: "action" }))
       .join("");
     els.introResultsBox.querySelectorAll(".upcoming-event-row[data-client-id]").forEach((row) => {
       row.addEventListener("click", () => openUpcomingEventOverlay(row.dataset.clientId));
@@ -2241,7 +2204,7 @@ async function loadUpcomingEvents() {
   }
   els.upcomingEventsBox.innerHTML = rows
     .map((r) => eventRowHtml({ data: `data-client-id="${escapeHtml(r.client_id)}"`, name: r.clients.full_name || "",
-      sub: UPCOMING_EVENT_TYPE_LABELS[r.event_type] || r.event_type, chip: shortWhen(r) }))
+      sub: ownerName(r.clients.created_by, UPCOMING_EVENT_TYPE_LABELS[r.event_type] || r.event_type), chip: shortWhen(r) }))
     .join("");
 
   els.upcomingEventsBox.querySelectorAll(".upcoming-event-row[data-client-id]").forEach((row) => {
