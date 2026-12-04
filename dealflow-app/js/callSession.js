@@ -61,13 +61,20 @@ function micProblem(err) {
   const fix = ios ? "In Safari tap the aA button in the address bar, then Website Settings, then set Microphone to Allow. (Installed app: Settings > Waystation > Microphone.)"
     : /Android/.test(ua) ? "Tap the lock icon next to the address, then Permissions, then set Microphone to Allow."
     : "Click the lock icon at the left of the address bar and set Microphone to Allow.";
-  return { reason: "mic_denied", msg: "The microphone is blocked for this site, so the live transcript and recording are off. " + fix + " Your next call will use it automatically; no reload needed." };
+  return { reason: "mic_denied", msg: "The microphone is blocked for this site, so the call can't be made in the app. Browsers only ask once, so it has to be allowed in the site settings. " + fix + " Then tap Try again (no reload needed)." };
 }
-let lastExplained = 0;
-function explainFallback(why) {
-  if (Date.now() - lastExplained < 10 * 60 * 1000) return; // once per 10 minutes, so a run of calls is not nagged
-  lastExplained = Date.now();
-  showNotice(why.msg, { title: "This call used your phone's dialer" });
+// Opens the microphone. A browser prompt that was only dismissed (or that Safari asks again) is asked ONE more time right away; a
+// real "Block" can't be re-asked by any web page, so that case throws and the caller offers "Try again" once it is allowed.
+export async function openMic() {
+  const ask = () => navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  try { return await ask(); }
+  catch (err) {
+    const permErr = err?.name === "NotAllowedError" || err?.name === "SecurityError";
+    let state = null;
+    try { state = (await navigator.permissions.query({ name: "microphone" })).state; } catch { /* Safari: no answer, so just ask again */ }
+    if (permErr && state !== "denied") return await ask();
+    throw err;
+  }
 }
 
 // opts: { dial, phone, method ('mobile'|'company'), profile, onDialed(), onSummary(callId), fallbackTel(phone), onNoAnswer() }
@@ -295,11 +302,18 @@ export async function startCall(opts) {
   }
 
   try {
-    try { mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+    try { mic = await openMic(); }
     catch (err) {
+      // No microphone: stay in the app. Nothing is dialed on the phone unless the caller chooses it, and "Try again" asks the
+      // browser again (it works as soon as the microphone has been allowed, with no reload).
       const why = micProblem(err);
-      await logNative(profile, dial, to, dial.state, why.reason, method); cleanupMedia(); panel.close(); opts.fallbackTel(phone);
-      explainFallback(why); // the call itself goes ahead on the phone's dialer; this says why it has no transcript and how to fix it
+      cleanupMedia(); panel.close();
+      try { opts.onFailed?.({ reason: "mic" }); } catch { /* ignore */ }
+      showNotice(why.msg, {
+        title: "Can't use the microphone",
+        actionLabel: "Try again", onAction: () => startCall(opts),
+        secondaryLabel: "Call from my phone", onSecondary: () => { logNative(profile, dial, to, dial.state, why.reason, method); opts.fallbackTel(phone); },
+      });
       return;
     }
     document.addEventListener("visibilitychange", onVis); document.addEventListener("visibilitychange", onVisWake); onVisWake();
