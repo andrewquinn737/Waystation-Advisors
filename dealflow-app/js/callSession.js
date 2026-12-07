@@ -140,7 +140,7 @@ export async function startCall(opts) {
       remoteAudio.srcObject = rs;
       try { rs.addEventListener("addtrack", () => remoteAudio.play?.().catch(() => {})); } catch { /* ignore */ }
     }
-    remoteAudio.muted = false;
+    remoteAudio.muted = !!opts.quietRinging && !answeredAt; // Powerdialer: no ringback until someone actually picks up
     if (remoteAudio.paused) remoteAudio.play?.().catch(() => {});
   };
 
@@ -347,10 +347,13 @@ export async function startCall(opts) {
       const st = c.state;
       attachRemote(c); // as early as the carrier sends audio (ringback, greeting), not only once "active"
       if (st === "trying" || st === "requesting") panel.state("Dialing…");
-      if (st === "ringing" || st === "early") { ringing = true; panel.state("Ringing…"); markDialed(); }
+      if (st === "ringing" || st === "early") {
+        if (!ringing) { try { opts.onRinging?.(); } catch { /* ignore */ } }
+        ringing = true; panel.state("Ringing…"); markDialed();
+      }
       if (st === "active" && !answeredAt) {
         answeredAt = new Date(); ringing = true; startGuard(); markDialed();
-        activeAnswered = true; try { opts.onAnswered?.(); } catch { /* ignore */ }
+        activeAnswered = true; attachRemote(c); try { opts.onAnswered?.({ transcribed: transcribe }); } catch { /* ignore */ }
         panel.state(transcribe ? "Transcribing" : "Connected"); panel.startTimer();
         // The owner's first words can arrive a beat after "active": keep nudging playback for a few seconds.
         let nudges = 0;
@@ -359,7 +362,7 @@ export async function startCall(opts) {
         supabase.from("calls").update({ answered: true, answered_at: answeredAt.toISOString(), ...(sess ? { telnyx_call_id: sess } : {}) }).eq("id", callId).then(() => {}, () => {});
         if (transcribe && ctx && c.remoteStream) {
           try {
-            transcript = startTranscript({ callId, onLine: (l) => panel.addLine(l), onInterim: (i) => panel.interim(i), onFailed: () => panel.note("Live transcript unavailable — the call continues.") });
+            transcript = startTranscript({ callId, onLine: (l) => { panel.addLine(l); try { opts.onLine?.(l, false); } catch { /* ignore */ } }, onInterim: (i) => { panel.interim(i); try { opts.onLine?.(i, true); } catch { /* ignore */ } }, onFailed: () => panel.note("Live transcript unavailable — the call continues.") });
             stopAudio = await startCallAudio({ ctx, micStream: c.localStream || mic, remoteStream: c.remoteStream, onFrame: (b) => transcript?.sendAudio(b) });
             if ((profile.record_accepted_calls !== false || profile.record_all_calls === true) && window.MediaRecorder) {
               try { recorder = startRecorder({ ctx, micStream: c.localStream || mic, remoteStream: c.remoteStream }); panel.state("Recording and transcribing"); } catch { recorder = null; }

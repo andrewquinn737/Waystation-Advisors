@@ -25,6 +25,8 @@ import { createImportWizard } from "./importWizard.js";
 import { startCall, isCallActive, isCallAnswered, hangupActiveCall, primeAudio } from "./callSession.js";
 import { callBlocked } from "./testCallGuard.js";
 import { wireDialerToggles, wireProfileToggle } from "./autodial.js";
+import { looksLikeVoicemail } from "./voicemail.js";
+import { primeSounds, softTick, pickupChime } from "./dialerSounds.js";
 import { cacheGet, cacheSet, isNetworkError, showOfflineNotice, hideOfflineNotice, withNetworkRetry } from "./offlineCache.js";
 import { timeOptionsHTML, timezoneOptionsHTML, defaultTimezone, zonedTimeToUtcIso } from "./eventTime.js";
 import { skeletonListHtml, skeletonSheetHtml } from "./placeholders.js";
@@ -670,7 +672,10 @@ function placeCall(dial, phone, method) {
       if (power.running) { stopPower("Powerdialer stopped: in-app calling isn't available right now. Nothing was dialed on your phone."); return; }
       dialViaPhone(dial, method, num);
     },
-    onAnswered: () => powerAnswered(dial),
+    onAnswered: (info) => powerAnswered(dial, info),
+    onRinging: () => powerRinging(dial),
+    onLine: (l, interim) => powerHeard(dial, l, interim),
+    quietRinging: power.running && power.current === dial.id, // Powerdialer: the carrier's ringing is muted until someone picks up
     onEnded: ({ answered }) => { if (answered) powerCallOver(dial); },
     onFailed: (info) => { if (power.running && power.current === dial.id) stopPower(info?.reason === "mic" ? undefined : "Powerdialer stopped: the call didn't connect."); },
     // After hangup: one-tap outcome (the DB links it to this call) and straight on to the next company.
@@ -3272,13 +3277,17 @@ function runAutodial(target) {
 //  - it only calls WHITE (not called yet) and ORANGE (no response) companies, i.e. ones where no owner has been reached;
 //  - each mobile is rung TWICE in a row; if nobody picks up either time it is logged "No answer" (which also closes its overdue
 //    call task, so it comes off the Overdue list) and the next mobile is rung, with no card opening;
-//  - someone picks up: the company's card opens and the dialer waits; once the call is over AND you have picked an outcome
+//  - the ringing itself is silent (a barely audible tick every few seconds), and a line that rings 20 seconds without an answer is hung
+//    up before it rolls into voicemail; if a voicemail greeting does start, it is heard on the live transcript and hung up on at once
+//    (logged No answer, no second try, next mobile);
+//  - someone picks up: a chime plays, the company's card opens and the dialer waits; once the call is over AND you have picked an outcome
 //    the next call starts by itself (a callback time is asked for first; an accepted intro call pauses it for the booking);
 //  - Stop never cuts off a conversation: a call still ringing is cancelled, one that was answered carries on.
 // Companies with no mobile number are skipped (it only dials mobiles). It needs in-app calling, since the phone's own dialer
 // can't be driven from here, so it stops with a message when the app can't place the call.
 // ---------------------------------------------------------------------------
-const power = { running: false, current: null, cursor: null, attempt: 1, called: 0, answered: 0, talking: false, callOver: false, gotOutcome: false, settled: false, paused: false, timer: null, watch: null };
+const RING_LIMIT_MS = 20000, VOICEMAIL_WINDOW_MS = 25000, VOICEMAIL_LISTEN_MS = 1800;
+const power = { running: false, current: null, cursor: null, attempt: 1, answeredAt: 0, heard: "", voicemail: false, ringTimer: null, openTimer: null, tickTimer: null, wake: null, called: 0, answered: 0, talking: false, callOver: false, gotOutcome: false, settled: false, paused: false, timer: null, watch: null };
 let powerBarEl = null, powerIdleEl = null;
 
 // White (not called yet) or orange (no response) with a mobile: nobody has reached the owner. Callbacks, interested, not interested and
@@ -3302,12 +3311,15 @@ function startPower(from) {
     return;
   }
   if (isCallActive()) { showNotice("Hang up your current call first.", { title: "Powerdialer" }); return; }
-  primeAudio(); // unlock call audio inside this tap
+  primeAudio(); primeSounds(); // unlock call audio and the powerdialer's sounds inside this tap
   runOrder = { ids: visibleDials().map((d) => d.id), visited: new Set() };
   Object.assign(power, { running: true, current: null, cursor: from?.id || null, called: 0, answered: 0, talking: false, callOver: false, gotOutcome: false, settled: false, paused: false });
   const first = from && powerCanCall(from) ? from : powerNextDial(from?.id || null);
   if (!first) { power.running = false; showNotice("No company with a mobile number is due on this list.", { title: "Powerdialer" }); return; }
   renderPowerIdle();
+  clearInterval(power.tickTimer);
+  power.tickTimer = setInterval(() => { if (power.running && isCallActive() && !isCallAnswered()) softTick(); }, 6000); // quiet proof that it is still dialing
+  try { navigator.wakeLock?.request("screen").then((w) => { power.wake = w; }).catch(() => {}); } catch { /* not supported */ } // keep a phone awake while it runs
   powerDial(first);
 }
 
@@ -3316,7 +3328,8 @@ function powerDial(dial, attempt = 1) {
   if (isCallActive()) { clearTimeout(power.timer); power.timer = setTimeout(() => powerDial(dial, attempt), 800); return; } // the last call bar is still closing
   clearTimeout(power.timer);
   runOrder.visited.add(dial.id);
-  Object.assign(power, { current: dial.id, cursor: dial.id, attempt, talking: false, callOver: false, gotOutcome: false, settled: false, paused: false });
+  clearTimeout(power.ringTimer); clearTimeout(power.openTimer);
+  Object.assign(power, { current: dial.id, cursor: dial.id, attempt, talking: false, callOver: false, gotOutcome: false, settled: false, paused: false, answeredAt: 0, heard: "", voicemail: false });
   if (attempt === 1) power.called++;
   renderPowerBar();
   placeCall(dial, dial.mobile_phone, "mobile");
@@ -3339,15 +3352,49 @@ function powerAdvance(delay = 1200) {
   }, delay);
 }
 
-function powerAnswered(dial) {
+function powerRinging(dial) {
   if (!power.running || power.current !== dial.id) return;
-  power.talking = true; power.settled = true; power.answered++;
-  const set = visibleDials(), idx = set.findIndex((x) => x.id === dial.id);
-  if (idx >= 0) openCardFrom(set, idx); else openCardFrom([dial], 0); // someone picked up: show the company
+  clearTimeout(power.ringTimer);
+  // About to roll into voicemail (most carriers pick up after roughly 25 seconds): hang up now and carry on.
+  power.ringTimer = setTimeout(() => { if (power.running && power.current === dial.id && isCallActive() && !isCallAnswered()) hangupActiveCall(); }, RING_LIMIT_MS);
+}
+function powerAnswered(dial, info = {}) {
+  if (!power.running || power.current !== dial.id) return;
+  power.talking = true; power.settled = true; power.answered++; power.answeredAt = Date.now(); power.heard = "";
+  clearTimeout(power.ringTimer);
   renderPowerBar();
+  const reveal = () => {
+    if (!power.running || power.current !== dial.id || power.voicemail || !isCallActive()) return;
+    const set = visibleDials(), idx = set.findIndex((x) => x.id === dial.id);
+    if (idx >= 0) openCardFrom(set, idx); else openCardFrom([dial], 0); // someone picked up: show the company
+    pickupChime();
+  };
+  // A transcribed call gets a moment for a voicemail greeting to show itself before the card opens and the chime sounds.
+  clearTimeout(power.openTimer);
+  if (info.transcribed) power.openTimer = setTimeout(reveal, VOICEMAIL_LISTEN_MS); else reveal();
+}
+// What the other side says, live. A voicemail greeting in the first seconds after "answered" is hung up on straight away.
+function powerHeard(dial, line, interim) {
+  if (!power.running || power.current !== dial.id || power.voicemail || !power.answeredAt) return;
+  if (line?.speaker === "intern" || Date.now() - power.answeredAt > VOICEMAIL_WINDOW_MS) return;
+  const text = `${power.heard} ${line?.text || ""}`;
+  if (!interim) power.heard = text.slice(-500);
+  if (looksLikeVoicemail(text)) powerVoicemail(dial);
+}
+function powerVoicemail(dial) {
+  power.voicemail = true; power.settled = true; power.talking = false;
+  clearTimeout(power.openTimer); clearTimeout(power.ringTimer);
+  hangupActiveCall();
+  showToast("Voicemail. Moving on.");
+  if (currentDial?.id === dial.id && !els.dialModalBackdrop.classList.contains("hidden")) closeDialModal(); // the card may already be up
+  setTimeout(async () => {
+    if (!power.running || power.current !== dial.id) return;
+    await markNoAnswer(dial); // no second try: it would reach the same voicemail
+    powerAdvance(400);
+  }, 500);
 }
 function powerCallOver(dial) {
-  if (!power.running || power.current !== dial.id) return;
+  if (!power.running || power.current !== dial.id || power.voicemail) return;
   power.callOver = true; power.talking = false;
   if (power.gotOutcome && !power.paused) powerAdvance(); else renderPowerBar();
 }
@@ -3360,6 +3407,8 @@ function powerGotOutcome(dial, status) {
 }
 async function powerNoAnswer(dial) {
   power.settled = true;
+  clearTimeout(power.ringTimer);
+  if (power.voicemail) return; // already being handled as voicemail
   if (power.attempt < 2) { // the same mobile gets one more ring straight away before it is given up on
     renderPowerBar();
     clearTimeout(power.timer);
@@ -3369,35 +3418,55 @@ async function powerNoAnswer(dial) {
   renderPowerBar();
   setTimeout(async () => {
     if (!power.running || power.current !== dial.id) return;
-    // Two rings and nobody: "No answer". Saving it through the card's own path also closes this company's call task, so it
-    // comes off the Overdue / Due today list.
-    const ok = await setStatusQuietly(dial, "no_response");
-    if (!ok) showToast("Couldn't log that call as No answer.");
+    await markNoAnswer(dial); // two rings and nobody: "No answer"
     powerAdvance(400);
   }, 700);
+}
+// Logs "No answer" through the card's own save path (history, call log, reports, and it closes this company's call task, so it comes
+// off the Overdue / Due today list). Tried a few times, then saved directly, so a company that was rung twice never stays white.
+async function markNoAnswer(dial) {
+  for (let i = 0; i < 3; i++) {
+    if (await setStatusQuietly(dial, "no_response")) return true;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  const { error } = await supabase.from("dials").update({ contact_status: "no_response" }).eq("id", dial.id);
+  if (error) { showToast("Couldn't log a call as No answer. Check your connection.", "bad"); return false; }
+  dial.contact_status = "no_response";
+  supabase.rpc("sync_latest_call_status", { p_dial_id: dial.id, p_status: "no_response" }).then(() => {}, () => {});
+  renderDialsTable(); home?.refreshFollowups();
+  return true;
 }
 // Saves an outcome on a company whose card was never opened, through the same save path as the card (history, call log,
 // reports). The card currently on screen, if any, is put back afterwards.
 async function setStatusQuietly(dial, status) {
   const keep = { set: currentDialSet, index: currentDialIndex, dial: currentDial, mode: dialMode };
   const cardOpen = !els.dialModalBackdrop.classList.contains("hidden");
+  // The notes box of whichever card was last on screen is still in the page. The normal save path first saves "notes typed but
+  // not yet saved" from that box onto the current company, so it is set aside (renamed) while this company is being saved.
+  const stale = document.getElementById("d_call_notes_live");
+  if (stale) stale.id = "d_call_notes_parked";
   currentDialSet = [dial]; currentDialIndex = 0; currentDial = dial; dialMode = "view";
   let ok = false;
   try { ok = !!(await updateDialStatus(status)); } catch (e) { console.error("powerdialer: could not log the outcome", e); }
-  if (keep.dial) { currentDialSet = keep.set; currentDialIndex = keep.index; currentDial = keep.dial; dialMode = keep.mode; if (cardOpen) renderDialModal(); }
+  if (keep.dial) { currentDialSet = keep.set; currentDialIndex = keep.index; currentDial = keep.dial; dialMode = keep.mode; }
+  if (cardOpen && keep.dial) renderDialModal(); // puts the card that was open back, with its own notes box
+  else document.getElementById("d_call_notes_live")?.remove(); // no card open: the box left behind belongs to this company, not the current one
+  document.getElementById("d_call_notes_parked")?.remove();
   return ok;
 }
 
 function stopPower(msg) {
   const was = power.running;
-  clearTimeout(power.timer); clearTimeout(power.watch);
+  clearTimeout(power.timer); clearTimeout(power.watch); clearTimeout(power.ringTimer); clearTimeout(power.openTimer); clearInterval(power.tickTimer);
+  try { power.wake?.release(); } catch { /* already released */ }
+  power.wake = null;
   power.running = false; power.current = null;
   if (was && isCallActive() && !isCallAnswered()) hangupActiveCall(); // a call still ringing is cancelled; a live conversation is never cut off
   renderPowerBar(); renderPowerIdle();
   if (was && msg) showNotice(msg, { title: "Powerdialer" });
 }
 
-// The bar across the top while it runs (always reachable, even with a company card open): who it is on, how many it has
+// The bar above the call bar while it runs (always reachable, even with a company card open): who it is on, how many it has
 // called, and Stop. "Dial next" shows when it is waiting on you (no outcome picked, or paused for a booking).
 function renderPowerBar() {
   if (!power.running) { powerBarEl?.remove(); powerBarEl = null; document.body.classList.remove("has-power-bar"); return; }
@@ -3437,7 +3506,7 @@ function renderPowerIdle() {
   if (powerIdleEl) return;
   powerIdleEl = document.createElement("div");
   powerIdleEl.className = "power-idle";
-  powerIdleEl.innerHTML = `<div class="power-idle-text"><strong>Powerdialer is on.</strong> It rings each owner's mobile twice, then moves down the list on its own (white and orange dials only), and opens the company when someone picks up, until you press Stop. To start lower down, open a company and tap "Powerdialer from here".</div><button type="button" class="btn" id="powerStartBtn">Start powerdialer</button>`;
+  powerIdleEl.innerHTML = `<div class="power-idle-text"><strong>Powerdialer is on.</strong> It rings each owner's mobile twice, then moves down the list on its own (white and orange dials only), and opens the company when someone picks up, until you press Stop. Ringing is silent, with a chime when someone picks up. To start lower down, open a company and tap "Powerdialer from here".</div><button type="button" class="btn" id="powerStartBtn">Start powerdialer</button>`;
   els.dialsTableWrap.parentNode.insertBefore(powerIdleEl, els.dialsTableWrap);
   powerIdleEl.querySelector("#powerStartBtn").addEventListener("click", () => startPower(null));
 }
