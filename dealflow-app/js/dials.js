@@ -3292,7 +3292,7 @@ function runAutodial(target) {
 //    call tasks, so it comes off the Overdue / Call Today lists) and the next mobile is rung, with no card opening;
 //  - the ringing itself is silent (a barely audible tick every few seconds), and a line that rings 20 seconds without an answer is hung
 //    up before it rolls into voicemail; if a voicemail greeting does start, it is heard on the live transcript and hung up on at once
-//    (logged No answer, no second try, next mobile). Where calls are not transcribed (two-party-consent states) the voicemail BEEP is
+//    (it then gets its second call like any company). Where calls are not transcribed (two-party-consent states) the voicemail BEEP is
 //    listened for instead (js/beepDetect.js, a local pitch check, nothing is recorded) with the same result;
 //  - someone picks up: a chime plays, the company's card opens and the dialer waits; once the call is over AND you have picked an outcome
 //    the next call starts by itself (a callback time is asked for first; an accepted intro call pauses it for the booking);
@@ -3410,14 +3410,22 @@ function powerVoicemail(dial) {
   hangupActiveCall();
   powerNobody(dial, "Voicemail. Moving on.");
 }
-// The call ended (or was hung up) with nobody spoken to: a machine, a carrier message, or a line that dropped. Logged like any
-// unanswered call, no second try (it would reach the same machine), and on to the next mobile. The card is closed if it was up.
+// The call ended (or was hung up) with nobody spoken to: a machine, a carrier message, or a line that dropped. Every company gets two
+// calls, so a machine on the first call is followed straight away by a second call to the same mobile (people often pick up the second
+// time); after the second one it is logged like any unanswered company and the next mobile is rung. The card is closed if it was up.
 function powerNobody(dial, toast) {
   stopBeep();
   power.voicemail = true; power.settled = true; power.talking = false; power.callOver = true;
   clearTimeout(power.openTimer); clearTimeout(power.ringTimer);
-  showToast(toast);
+  const again = power.attempt < 2;
+  showToast(again ? toast.replace("Moving on.", "Calling once more.") : toast);
   if (currentDial?.id === dial.id && !els.dialModalBackdrop.classList.contains("hidden")) closeDialModal();
+  if (again) {
+    renderPowerBar();
+    clearTimeout(power.timer);
+    power.timer = setTimeout(() => { if (power.running && power.current === dial.id) powerDial(dial, 2); }, 1500);
+    return;
+  }
   setTimeout(async () => {
     if (!power.running || power.current !== dial.id) return;
     await markNoAnswer(dial);
