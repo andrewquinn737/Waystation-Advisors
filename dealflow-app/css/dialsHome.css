@@ -74,6 +74,12 @@
   .dh .contact-action-btn::after, #dialsTableWrap .contact-action-btn::after { content: ""; position: absolute; inset: -8px -6px; }
   .dial-tab { min-height: 44px; }
 }
+.dh-scope-slot { display: inline-flex; align-items: center; }
+/* Room for the warning button in the header on a phone: the "N prospects displayed" text gives way (ends in ...) instead of running under it. */
+.page-header-left { flex: 1 1 0; min-width: 0; }
+.page-header-left .dials-prospect-count { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dh-scope-slot:empty { display: none; }
+.dh-scope-slot .dh-warn-btn { min-height: 44px; padding: 0 12px; white-space: nowrap; }
 .dh-scope { font-size: 13px; color: var(--text-muted); padding: 2px 4px 8px; display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; }
 /* Follow-ups due in other lists: warning icon + count, one button (js/dialsHome.js renderSheet) */
 .dh-warn-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 14px; border: 1px solid color-mix(in srgb, var(--warn, #b26a00) 45%, transparent); border-radius: 10px;

@@ -215,19 +215,28 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
       <div class="dh-gb">${open ? bodyHtml(g) : ""}</div></section>`;
   }
   function mountRows(root) { if (wireIcons) wireIcons(root); }
+  const scopeSlot = () => $("dialsScopeSlot");
+  function setScope(html) { const el = scopeSlot(); if (el) el.innerHTML = html; }
+  function toggleScope() {
+    allLists = !allLists; if (allLists) { openState.set(1, true); openState.set(2, true); }
+    renderSheet(); if (allLists) wrap().querySelector('[data-g="1"], [data-g="2"]')?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+  scopeSlot()?.addEventListener("click", (e) => { if (e.target.closest("[data-scope]")) toggleScope(); });
   function renderSheet(empty) {
     if (typeof empty === "string") emptyText = empty;
     const w = wrap(); if (!w) return;
     // The list itself could not be loaded: this is a Retry state, whatever the follow-ups finish doing later.
-    if (loadFailed && loadFailed()) { w.innerHTML = loadFailedHtml(); return; }
+    if (loadFailed && loadFailed()) { setScope(""); w.innerHTML = loadFailedHtml(); return; }
     // Until the follow-ups are in, groups 1-2 are unknown: show the skeleton instead of a sheet that then jumps (unless there is no list at all).
     if (!firstLoadDone && !slowLoad && getList()) { w.innerHTML = skeletonSheetHtml(); return; }
     groups = buildGroups();
     const err = followErr ? `<div class="dh-empty">${esc(followErr)} <button type="button" class="dh-link" data-retry>Retry</button></div>` : !firstLoadDone ? `<div class="dh-empty" aria-live="polite">Loading follow-ups...</div>` : "";
     // Follow-ups due in your other lists: a warning icon + the count as one button that brings them onto this sheet (Overdue Calls / Call Today).
-    const scope = allLists ? `<div class="dh-scope"><button type="button" class="dh-warn-btn dh-warn-off" data-scope aria-label="Show only this list's follow-ups">Only this list</button></div>`
-      : otherCount ? `<div class="dh-scope"><button type="button" class="dh-warn-btn" data-scope aria-label="${otherCount} follow-up${otherCount === 1 ? "" : "s"} due in your other lists. Show them">${WARN}<span>${otherCount}</span></button></div>` : "";
-    w.innerHTML = err + scope + (groups.length ? groups.map(sectionHtml).join("") : followErr || !firstLoadDone ? "" : `<div class="dh-empty dh-done">${esc(emptyText)}</div>`);
+    // It lives in the page header, just left of the search icon (#dialsScopeSlot in dials.html), not under the tabs.
+    const scope = allLists ? `<button type="button" class="dh-warn-btn dh-warn-off" data-scope aria-label="Show only this list's follow-ups">Only this list</button>`
+      : otherCount ? `<button type="button" class="dh-warn-btn" data-scope aria-label="${otherCount} follow-up${otherCount === 1 ? "" : "s"} due in your other lists. Show them">${WARN}<span>${otherCount}</span></button>` : "";
+    setScope(scope);
+    w.innerHTML = err + (groups.length ? groups.map(sectionHtml).join("") : followErr || !firstLoadDone ? "" : `<div class="dh-empty dh-done">${esc(emptyText)}</div>`);
     mountRows(w);
   }
   // Order of the rows on screen (prev/next in the company card follows it).
@@ -239,10 +248,7 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
   }
   const cardClick = (e) => {
     if (e.target.closest("[data-retry]")) return loadFollowups();
-    if (e.target.closest("[data-scope]")) {
-      allLists = !allLists; if (allLists) { openState.set(1, true); openState.set(2, true); }
-      renderSheet(); if (allLists) wrap().querySelector('[data-g="1"], [data-g="2"]')?.scrollIntoView({ behavior: "smooth", block: "start" }); return;
-    }
+    if (e.target.closest("[data-scope]")) return toggleScope();
     if (e.target.closest("[data-stop], .contact-actions")) return;
     const more = e.target.closest("[data-more]");
     if (more) { const n = +more.dataset.more; shown.set(n, (shown.get(n) || PAGE) + PAGE); return redrawGroup(n); }
@@ -274,6 +280,7 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
     openCall(id) { const set = visibleDials(); openCard(set, set.findIndex((x) => x.id === id)); },
     refreshFollowups: loadFollowups,
     renderSheet,
+    clearScope: () => setScope(""), // the warning belongs to the call sheet: gone while searching / selecting / listing every company
     // Autodial's running order: the call-ready rows of Past due, Due today and Not called yet, in the order shown on the sheet.
     // `kind` says which number the sequence wants: "call" = the owner's mobile, "call_company" = the office line. A callback
     // later today is skipped until it is due (5-minute grace), and LinkedIn / reply tasks are not calls.

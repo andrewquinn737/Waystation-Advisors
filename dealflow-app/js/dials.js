@@ -912,9 +912,9 @@ function filteredLists() {
     .sort((a, b) => a.sort_order - b.sort_order || new Date(a.created_at) - new Date(b.created_at));
 }
 
-// On a computer the tab row would be a wall of tabs, so only the most recently created ones show (plus whichever
-// tab is open) with a "More tabs" button at the end to reveal the rest. Phones keep every tab (their row scrolls).
-const TAB_LIMIT = 12;
+// Every tab shows on a computer too (the row wraps onto more lines). It used to cap the row at the 12 newest tabs with a
+// "More tabs" button, so older tabs were missing on a computer while a phone showed them all. Set a number here to cap it again.
+const TAB_LIMIT = Infinity;
 let showAllTabs = false;
 // On a computer the row is always newest -> oldest (by when each tab was created), so the most recent tabs sit at
 // the front and are always the ones visible; there is no manual reordering there.
@@ -2523,6 +2523,7 @@ function updateProspectCount(count) {
 }
 
 function renderDialsTable() {
+  if (!(home && sheetMode())) home?.clearScope?.();
   const sc = document.getElementById("dialsSearchCount");
   if (sc) { const q = dialSearchQuery.trim(); sc.classList.toggle("hidden", !q); if (q) { const n = visibleDials().length; sc.textContent = n === 1 ? "1 match" : `${n} matches`; } }
   if (dialsLoadFailed && currentListId) { els.dialsTableWrap.innerHTML = loadFailedHTML(); updateProspectCount(0); return; }
