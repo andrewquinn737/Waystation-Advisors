@@ -26,6 +26,7 @@ import { startCall, isCallActive, isCallAnswered, hangupActiveCall, primeAudio }
 import { callBlocked } from "./testCallGuard.js";
 import { wireDialerToggles, wireProfileToggle } from "./autodial.js";
 import { looksLikeVoicemail } from "./voicemail.js";
+import { startBeepWatch } from "./beepDetect.js";
 import { primeSounds, softTick, pickupChime } from "./dialerSounds.js";
 import { cacheGet, cacheSet, isNetworkError, showOfflineNotice, hideOfflineNotice, withNetworkRetry } from "./offlineCache.js";
 import { timeOptionsHTML, timezoneOptionsHTML, defaultTimezone, zonedTimeToUtcIso } from "./eventTime.js";
@@ -3290,7 +3291,8 @@ function runAutodial(target) {
 //    call tasks, so it comes off the Overdue / Call Today lists) and the next mobile is rung, with no card opening;
 //  - the ringing itself is silent (a barely audible tick every few seconds), and a line that rings 20 seconds without an answer is hung
 //    up before it rolls into voicemail; if a voicemail greeting does start, it is heard on the live transcript and hung up on at once
-//    (logged No answer, no second try, next mobile);
+//    (logged No answer, no second try, next mobile). Where calls are not transcribed (two-party-consent states) the voicemail BEEP is
+//    listened for instead (js/beepDetect.js, a local pitch check, nothing is recorded) with the same result;
 //  - someone picks up: a chime plays, the company's card opens and the dialer waits; once the call is over AND you have picked an outcome
 //    the next call starts by itself (a callback time is asked for first; an accepted intro call pauses it for the booking);
 //  - Stop never cuts off a conversation: a call still ringing is cancelled, one that was answered carries on.
@@ -3298,7 +3300,7 @@ function runAutodial(target) {
 // can't be driven from here, so it stops with a message when the app can't place the call.
 // ---------------------------------------------------------------------------
 const RING_LIMIT_MS = 20000, VOICEMAIL_WINDOW_MS = 25000, VOICEMAIL_LISTEN_MS = 1800;
-const power = { running: false, current: null, cursor: null, attempt: 1, revealed: false, answeredAt: 0, heard: "", voicemail: false, ringTimer: null, openTimer: null, tickTimer: null, wake: null, called: 0, answered: 0, talking: false, callOver: false, gotOutcome: false, settled: false, paused: false, timer: null, watch: null };
+const power = { running: false, current: null, cursor: null, attempt: 1, beepStop: null, revealed: false, answeredAt: 0, heard: "", voicemail: false, ringTimer: null, openTimer: null, tickTimer: null, wake: null, called: 0, answered: 0, talking: false, callOver: false, gotOutcome: false, settled: false, paused: false, timer: null, watch: null };
 let powerBarEl = null, powerIdleEl = null;
 
 // White (not called yet) or orange (no response) with a mobile: nobody has reached the owner. Callbacks, interested, not interested and
@@ -3339,7 +3341,7 @@ function powerDial(dial, attempt = 1) {
   if (isCallActive()) { clearTimeout(power.timer); power.timer = setTimeout(() => powerDial(dial, attempt), 800); return; } // the last call bar is still closing
   clearTimeout(power.timer);
   runOrder.visited.add(dial.id);
-  clearTimeout(power.ringTimer); clearTimeout(power.openTimer);
+  clearTimeout(power.ringTimer); clearTimeout(power.openTimer); stopBeep();
   Object.assign(power, { current: dial.id, cursor: dial.id, attempt, talking: false, callOver: false, gotOutcome: false, settled: false, paused: false, revealed: false, answeredAt: 0, heard: "", voicemail: false });
   if (attempt === 1) power.called++;
   renderPowerBar();
@@ -3369,8 +3371,17 @@ function powerRinging(dial) {
   // About to roll into voicemail (most carriers pick up after roughly 25 seconds): hang up now and carry on.
   power.ringTimer = setTimeout(() => { if (power.running && power.current === dial.id && isCallActive() && !isCallAnswered()) hangupActiveCall(); }, RING_LIMIT_MS);
 }
+function stopBeep() { try { power.beepStop?.(); } catch { /* already stopped */ } power.beepStop = null; }
+// A voicemail beep on the incoming audio (works without a transcript, e.g. in two-party-consent states): hang up and move on.
+function powerHeardBeep(dial) {
+  if (!power.running || power.current !== dial.id || power.voicemail || power.gotOutcome) return;
+  if (!power.answeredAt || Date.now() - power.answeredAt > 60000) return;
+  powerVoicemail(dial);
+}
 function powerAnswered(dial, info = {}) {
   if (!power.running || power.current !== dial.id) return;
+  stopBeep();
+  if (info.remoteStream) power.beepStop = startBeepWatch(info.remoteStream, () => powerHeardBeep(dial));
   power.talking = true; power.settled = true; power.answered++; power.answeredAt = Date.now(); power.heard = "";
   clearTimeout(power.ringTimer);
   renderPowerBar();
@@ -3401,6 +3412,7 @@ function powerVoicemail(dial) {
 // The call ended (or was hung up) with nobody spoken to: a machine, a carrier message, or a line that dropped. Logged like any
 // unanswered call, no second try (it would reach the same machine), and on to the next mobile. The card is closed if it was up.
 function powerNobody(dial, toast) {
+  stopBeep();
   power.voicemail = true; power.settled = true; power.talking = false; power.callOver = true;
   clearTimeout(power.openTimer); clearTimeout(power.ringTimer);
   showToast(toast);
@@ -3412,6 +3424,7 @@ function powerNobody(dial, toast) {
   }, 500);
 }
 function powerCallOver(dial, info = {}) {
+  stopBeep();
   if (!power.running || power.current !== dial.id || power.voicemail) return;
   // "Answered" by a machine that hangs up straight away ("forwarded to an automated voicemail, not accepting messages"): the line
   // dropped before the company card was even shown, or within a few seconds. Nobody was reached, so there is no outcome to wait for.
@@ -3479,7 +3492,7 @@ async function setStatusQuietly(dial, status, opts = {}) {
 
 function stopPower(msg) {
   const was = power.running;
-  clearTimeout(power.timer); clearTimeout(power.watch); clearTimeout(power.ringTimer); clearTimeout(power.openTimer); clearInterval(power.tickTimer);
+  clearTimeout(power.timer); clearTimeout(power.watch); clearTimeout(power.ringTimer); clearTimeout(power.openTimer); clearInterval(power.tickTimer); stopBeep();
   try { power.wake?.release(); } catch { /* already released */ }
   power.wake = null;
   power.running = false; power.current = null;

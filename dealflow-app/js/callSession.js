@@ -353,7 +353,7 @@ export async function startCall(opts) {
       }
       if (st === "active" && !answeredAt) {
         answeredAt = new Date(); ringing = true; startGuard(); markDialed();
-        activeAnswered = true; attachRemote(c); try { opts.onAnswered?.({ transcribed: transcribe }); } catch { /* ignore */ }
+        activeAnswered = true; attachRemote(c); try { opts.onAnswered?.({ transcribed: transcribe, remoteStream: c.remoteStream || null }); } catch { /* ignore */ }
         panel.state(transcribe ? "Transcribing" : "Connected"); panel.startTimer();
         // The owner's first words can arrive a beat after "active": keep nudging playback for a few seconds.
         let nudges = 0;

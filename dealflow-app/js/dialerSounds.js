@@ -20,5 +20,7 @@ function note(freq, at, dur, vol) {
     osc.start(t0); osc.stop(t0 + dur + 0.05);
   } catch { /* sound is a nicety, never an error */ }
 }
+// The shared context (made in the Start tap), for the beep detector.
+export function soundContext() { return ctx && ctx.state !== "closed" ? ctx : null; }
 export function softTick() { note(520, 0, 0.09, 0.025); }
 export function pickupChime() { note(784, 0, 0.16, 0.16); note(1175, 0.14, 0.26, 0.16); try { navigator.vibrate?.(180); } catch { /* not on every device */ } }
