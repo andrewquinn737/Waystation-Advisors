@@ -713,7 +713,7 @@ function placeCall(dial, phone, method) {
       }, 1500);
     },
     onNext: () => {
-      if (power.running) { primeAudio(); powerAdvance(0); return; } // the powerdialer carries on with the next mobile
+      if (power.running) { primeAudio(); powerSkip(); return; } // the powerdialer applies its two-calls rule, then carries on
       const t = nextCompanyTarget(); if (t?.dial) { primeAudio(); runAutodial(t); } else showNotice("Nothing more is due. Check Callbacks, or pick another list.", { title: "Next company" });
     },
   });
@@ -3352,6 +3352,23 @@ function powerDial(dial, attempt = 1) {
   power.watch = setTimeout(() => { if (power.running && power.current === dial.id && !power.settled && !isCallActive()) stopPower("Powerdialer stopped: the call couldn't start."); }, 4000);
 }
 
+// The caller moves on by hand (Dial next / Next company) without picking an outcome. Nobody was reached, so it follows the same rule as any
+// unanswered company: after the FIRST call it gets its second call; after the second it is logged "No answer" (orange, and its overdue call
+// tasks closed) and the next mobile is rung. (Before this, skipping left a company called twice still white.)
+function powerDialObj() { return power.current && (dials.find((x) => x.id === power.current) || home?.dialById?.(power.current) || (currentDial?.id === power.current ? currentDial : null)); }
+async function powerSkip() {
+  if (!power.running || isCallActive()) return;
+  clearTimeout(power.timer);
+  const dial = powerDialObj();
+  if (!dial || power.gotOutcome || power.paused) { powerAdvance(0); return; } // between calls, or an outcome/booking is already in hand
+  stopBeep(); clearTimeout(power.openTimer); clearTimeout(power.ringTimer);
+  if (currentDial?.id === dial.id && !els.dialModalBackdrop.classList.contains("hidden")) closeDialModal();
+  if (power.attempt < 2) { powerDial(dial, 2); return; }
+  power.settled = true; power.voicemail = true; // hold off every other handler while it is logged
+  await markNoAnswer(dial);
+  powerAdvance(0);
+}
+
 // After a call is dealt with: the next mobile below, after a short pause so the finished call bar can be read.
 function powerAdvance(delay = 1200) {
   if (!power.running) return;
@@ -3525,7 +3542,7 @@ function renderPowerBar() {
       const b = e.target.closest?.("[data-pw]"); if (!b) return;
       if (e.type === "pointerup") { if (e.pointerType !== "touch") return; lastTouch = Date.now(); } else if (Date.now() - lastTouch < 700) return;
       if (b.dataset.pw === "stop") { stopPower(); showToast("Powerdialer stopped."); }
-      else if (!isCallActive()) { primeAudio(); powerAdvance(0); }
+      else if (!isCallActive()) { primeAudio(); powerSkip(); }
     };
     powerBarEl.addEventListener("pointerup", act);
     powerBarEl.addEventListener("click", act);
