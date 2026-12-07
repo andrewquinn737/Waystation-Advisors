@@ -292,6 +292,8 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
     },
     // The call task still waiting for an outcome on this company (completed when its outcome is saved on the card).
     callTaskFor: (dialId) => tasks.find((t) => t.dial_id === dialId && CALL_KINDS.includes(t.kind)) || null,
+    // Every open call task for a company: a 3-step call follow-up can have up to three due at once (one overdue, two today).
+    callTasksFor: (dialId) => tasks.filter((t) => t.dial_id === dialId && CALL_KINDS.includes(t.kind)),
     taskDone(id) { tasks = tasks.filter((t) => t.id !== id); if (isSheet()) renderSheet(); },
   };
   document.addEventListener("visibilitychange", () => { if (!document.hidden) loadFollowups(); });

@@ -705,7 +705,8 @@ function placeCall(dial, phone, method) {
       setTimeout(async () => {
         if (!(currentDial?.id === dial.id && dialMode === "view") || isCallActive()) return; // the caller already moved on
         const target = autodialTarget("no_response");
-        if (!(await updateDialStatus("no_response"))) return; // error is shown on the card; the caller picks it by hand
+        const secondTry = autoCall?.dialId === dial.id && autoCall.attempt >= 2; // rung twice: off the call lists
+        if (!(await updateDialStatus("no_response", { closeAllCallTasks: secondTry }))) return; // error is shown on the card; the caller picks it by hand
         showToast("No answer. Marked as No answer.");
         if (target) runAutodial(target);
       }, 1500);
@@ -3097,7 +3098,23 @@ async function handleEditDialSave() {
 // immediately, same pattern as the Call notes autosave. Changing this no
 // longer affects the weekly call count — that's the separate per-contact-
 // method check circles (see autoMarkContacted).
-async function updateDialStatus(newStatus) {
+// Closes the open call task(s) for a company with the outcome of the call. Normally that is the one task this call was for. After a
+// company has been rung twice with no answer, `all` closes EVERY due call task for it: a 3-step call follow-up can have up to three
+// due at once (one overdue, two today), and closing only one left the company on the Overdue / Call Today lists. Returns the ids closed.
+async function closeCallTasks(dialId, newStatus, { all = false } = {}) {
+  if (newStatus === "uncontacted" || !home) return [];
+  const list = all ? home.callTasksFor(dialId) : [home.callTaskFor(dialId)].filter(Boolean);
+  const outcome = { no_response: "no_answer", unable_to_contact: "no_answer", busy_callback: "busy_callback", callback_interested: "talked_callback", not_interested: "not_interested", intro_call_scheduled: "intro_booked" }[newStatus] || newStatus;
+  const closed = [];
+  // Done BEFORE the status update: a final status stops the sequence, which would cancel the task before its outcome was recorded.
+  for (const t of list) {
+    const { error } = await supabase.rpc("complete_sequence_task", { p_task_id: t.id, p_outcome: outcome, p_note: null, p_skip: false });
+    if (error) { console.error("complete_sequence_task failed", error); showToast("The follow-up task could not be closed. Refresh and check the task list.", "bad"); }
+    else { home.taskDone(t.id); closed.push(t.id); }
+  }
+  return closed;
+}
+async function updateDialStatus(newStatus, opts = {}) {
   // Flush any pending call-notes edit FIRST and wait for it to finish before
   // touching contact_status or re-rendering — without this await, the notes
   // save (started on the textarea's blur when this button was clicked) and
@@ -3142,13 +3159,7 @@ async function updateDialStatus(newStatus) {
   const wasAlreadyIntroScheduled = currentDial.contact_status === "intro_call_scheduled";
   // A pending call task for this company is finished by the outcome. Done BEFORE the status update: a final status stops the
   // sequence, which would cancel the task before its outcome was recorded.
-  const pendingTask = newStatus !== "uncontacted" ? home?.callTaskFor(currentDial.id) : null;
-  let taskClosed = null;
-  if (pendingTask) {
-    const outcome = { no_response: "no_answer", unable_to_contact: "no_answer", busy_callback: "busy_callback", callback_interested: "talked_callback", not_interested: "not_interested", intro_call_scheduled: "intro_booked" }[newStatus] || newStatus;
-    const { error: taskErr } = await supabase.rpc("complete_sequence_task", { p_task_id: pendingTask.id, p_outcome: outcome, p_note: null, p_skip: false });
-    if (taskErr) { console.error("complete_sequence_task failed", taskErr); showToast("The follow-up task could not be closed. Refresh and check the task list.", "bad"); } else { home.taskDone(pendingTask.id); taskClosed = pendingTask.id; }
-  }
+  const taskClosed = await closeCallTasks(currentDial.id, newStatus, { all: opts.closeAllCallTasks === true });
   const data = { contact_status: newStatus };
   // The weekly survey's "Owners talked to" counts dials by called_today_date: stamp it when the outcome means an owner was reached
   // (also set by the dials_called_today trigger, 20261126b_called_today.sql).
@@ -3158,7 +3169,7 @@ async function updateDialStatus(newStatus) {
   const { data: savedRows, error } = await supabase.from("dials").update(data).eq("id", currentDial.id).select("callback_at, callback_user_id, callback_defaulted");
   if (error) {
     // The task was closed just before the status update; if the update failed, put the task back so the call isn't lost.
-    if (taskClosed) { await supabase.rpc("reopen_sequence_task", { p_task_id: taskClosed }); home?.refreshFollowups(); }
+    if (taskClosed.length) { for (const id of taskClosed) await supabase.rpc("reopen_sequence_task", { p_task_id: id }); home?.refreshFollowups(); }
     return showError(els.dialModalError, error);
   }
   if (savedRows?.[0]) Object.assign(data, savedRows[0]);
@@ -3276,7 +3287,7 @@ function runAutodial(target) {
 // from here" on any company) and it rings each owner's MOBILE down the list on its own, one after another, until you press Stop:
 //  - it only calls WHITE (not called yet) and ORANGE (no response) companies, i.e. ones where no owner has been reached;
 //  - each mobile is rung TWICE in a row; if nobody picks up either time it is logged "No answer" (which also closes its overdue
-//    call task, so it comes off the Overdue list) and the next mobile is rung, with no card opening;
+//    call tasks, so it comes off the Overdue / Call Today lists) and the next mobile is rung, with no card opening;
 //  - the ringing itself is silent (a barely audible tick every few seconds), and a line that rings 20 seconds without an answer is hung
 //    up before it rolls into voicemail; if a voicemail greeting does start, it is heard on the live transcript and hung up on at once
 //    (logged No answer, no second try, next mobile);
@@ -3436,19 +3447,20 @@ async function powerNoAnswer(dial) {
 // off the Overdue / Due today list). Tried a few times, then saved directly, so a company that was rung twice never stays white.
 async function markNoAnswer(dial) {
   for (let i = 0; i < 3; i++) {
-    if (await setStatusQuietly(dial, "no_response")) return true;
+    if (await setStatusQuietly(dial, "no_response", { closeAllCallTasks: true })) return true;
     await new Promise((r) => setTimeout(r, 1000));
   }
   const { error } = await supabase.from("dials").update({ contact_status: "no_response" }).eq("id", dial.id);
   if (error) { showToast("Couldn't log a call as No answer. Check your connection.", "bad"); return false; }
   dial.contact_status = "no_response";
+  await closeCallTasks(dial.id, "no_response", { all: true });
   supabase.rpc("sync_latest_call_status", { p_dial_id: dial.id, p_status: "no_response" }).then(() => {}, () => {});
   renderDialsTable(); home?.refreshFollowups();
   return true;
 }
 // Saves an outcome on a company whose card was never opened, through the same save path as the card (history, call log,
 // reports). The card currently on screen, if any, is put back afterwards.
-async function setStatusQuietly(dial, status) {
+async function setStatusQuietly(dial, status, opts = {}) {
   const keep = { set: currentDialSet, index: currentDialIndex, dial: currentDial, mode: dialMode };
   const cardOpen = !els.dialModalBackdrop.classList.contains("hidden");
   // The notes box of whichever card was last on screen is still in the page. The normal save path first saves "notes typed but
@@ -3457,7 +3469,7 @@ async function setStatusQuietly(dial, status) {
   if (stale) stale.id = "d_call_notes_parked";
   currentDialSet = [dial]; currentDialIndex = 0; currentDial = dial; dialMode = "view";
   let ok = false;
-  try { ok = !!(await updateDialStatus(status)); } catch (e) { console.error("powerdialer: could not log the outcome", e); }
+  try { ok = !!(await updateDialStatus(status, opts)); } catch (e) { console.error("powerdialer: could not log the outcome", e); }
   if (keep.dial) { currentDialSet = keep.set; currentDialIndex = keep.index; currentDial = keep.dial; dialMode = keep.mode; }
   if (cardOpen && keep.dial) renderDialModal(); // puts the card that was open back, with its own notes box
   else document.getElementById("d_call_notes_live")?.remove(); // no card open: the box left behind belongs to this company, not the current one
