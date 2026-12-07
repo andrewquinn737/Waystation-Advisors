@@ -676,7 +676,7 @@ function placeCall(dial, phone, method) {
     onRinging: () => powerRinging(dial),
     onLine: (l, interim) => powerHeard(dial, l, interim),
     quietRinging: power.running && power.current === dial.id, // Powerdialer: the carrier's ringing is muted until someone picks up
-    onEnded: ({ answered }) => { if (answered) powerCallOver(dial); },
+    onEnded: ({ answered, seconds }) => { if (answered) powerCallOver(dial, { seconds }); },
     onFailed: (info) => { if (power.running && power.current === dial.id) stopPower(info?.reason === "mic" ? undefined : "Powerdialer stopped: the call didn't connect."); },
     // After hangup: one-tap outcome (the DB links it to this call) and straight on to the next company.
     // Same outcomes, labels and follow-ups as the card (callback time picker, intro booking), so there is one flow, not two.
@@ -3287,7 +3287,7 @@ function runAutodial(target) {
 // can't be driven from here, so it stops with a message when the app can't place the call.
 // ---------------------------------------------------------------------------
 const RING_LIMIT_MS = 20000, VOICEMAIL_WINDOW_MS = 25000, VOICEMAIL_LISTEN_MS = 1800;
-const power = { running: false, current: null, cursor: null, attempt: 1, answeredAt: 0, heard: "", voicemail: false, ringTimer: null, openTimer: null, tickTimer: null, wake: null, called: 0, answered: 0, talking: false, callOver: false, gotOutcome: false, settled: false, paused: false, timer: null, watch: null };
+const power = { running: false, current: null, cursor: null, attempt: 1, revealed: false, answeredAt: 0, heard: "", voicemail: false, ringTimer: null, openTimer: null, tickTimer: null, wake: null, called: 0, answered: 0, talking: false, callOver: false, gotOutcome: false, settled: false, paused: false, timer: null, watch: null };
 let powerBarEl = null, powerIdleEl = null;
 
 // White (not called yet) or orange (no response) with a mobile: nobody has reached the owner. Callbacks, interested, not interested and
@@ -3329,7 +3329,7 @@ function powerDial(dial, attempt = 1) {
   clearTimeout(power.timer);
   runOrder.visited.add(dial.id);
   clearTimeout(power.ringTimer); clearTimeout(power.openTimer);
-  Object.assign(power, { current: dial.id, cursor: dial.id, attempt, talking: false, callOver: false, gotOutcome: false, settled: false, paused: false, answeredAt: 0, heard: "", voicemail: false });
+  Object.assign(power, { current: dial.id, cursor: dial.id, attempt, talking: false, callOver: false, gotOutcome: false, settled: false, paused: false, revealed: false, answeredAt: 0, heard: "", voicemail: false });
   if (attempt === 1) power.called++;
   renderPowerBar();
   placeCall(dial, dial.mobile_phone, "mobile");
@@ -3367,6 +3367,7 @@ function powerAnswered(dial, info = {}) {
     if (!power.running || power.current !== dial.id || power.voicemail || !isCallActive()) return;
     const set = visibleDials(), idx = set.findIndex((x) => x.id === dial.id);
     if (idx >= 0) openCardFrom(set, idx); else openCardFrom([dial], 0); // someone picked up: show the company
+    power.revealed = true;
     pickupChime();
   };
   // A transcribed call gets a moment for a voicemail greeting to show itself before the card opens and the chime sounds.
@@ -3382,19 +3383,28 @@ function powerHeard(dial, line, interim) {
   if (looksLikeVoicemail(text)) powerVoicemail(dial);
 }
 function powerVoicemail(dial) {
-  power.voicemail = true; power.settled = true; power.talking = false;
-  clearTimeout(power.openTimer); clearTimeout(power.ringTimer);
+  power.voicemail = true;
   hangupActiveCall();
-  showToast("Voicemail. Moving on.");
-  if (currentDial?.id === dial.id && !els.dialModalBackdrop.classList.contains("hidden")) closeDialModal(); // the card may already be up
+  powerNobody(dial, "Voicemail. Moving on.");
+}
+// The call ended (or was hung up) with nobody spoken to: a machine, a carrier message, or a line that dropped. Logged like any
+// unanswered call, no second try (it would reach the same machine), and on to the next mobile. The card is closed if it was up.
+function powerNobody(dial, toast) {
+  power.voicemail = true; power.settled = true; power.talking = false; power.callOver = true;
+  clearTimeout(power.openTimer); clearTimeout(power.ringTimer);
+  showToast(toast);
+  if (currentDial?.id === dial.id && !els.dialModalBackdrop.classList.contains("hidden")) closeDialModal();
   setTimeout(async () => {
     if (!power.running || power.current !== dial.id) return;
-    await markNoAnswer(dial); // no second try: it would reach the same voicemail
+    await markNoAnswer(dial);
     powerAdvance(400);
   }, 500);
 }
-function powerCallOver(dial) {
+function powerCallOver(dial, info = {}) {
   if (!power.running || power.current !== dial.id || power.voicemail) return;
+  // "Answered" by a machine that hangs up straight away ("forwarded to an automated voicemail, not accepting messages"): the line
+  // dropped before the company card was even shown, or within a few seconds. Nobody was reached, so there is no outcome to wait for.
+  if (!power.revealed || (info.seconds ?? 99) < 4) { powerNobody(dial, "Nobody picked up. Moving on."); return; }
   power.callOver = true; power.talking = false;
   if (power.gotOutcome && !power.paused) powerAdvance(); else renderPowerBar();
 }

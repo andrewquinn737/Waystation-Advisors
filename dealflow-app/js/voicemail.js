@@ -20,6 +20,13 @@ const PATTERNS = [
   /(has|have) been forwarded to/,
   /not available to take your call/,
   /(sorry|apologize) (i|we) (missed|am unable|are unable|can t)/,
+  /not accepting (any )?(voice ?mail|messages?|calls)/,
+  /(has|have) not been set up/,
+  /not set up (for|to)/,
+  /automated (voice|answering|messaging)/,
+  /forwarded to/,
+  /(not|no longer) in service/,
+  /has been disconnected/,
 ];
 export function looksLikeVoicemail(text) {
   const t = String(text || "").toLowerCase().replace(/['’`]/g, " ").replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();

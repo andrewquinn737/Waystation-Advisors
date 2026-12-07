@@ -256,7 +256,7 @@ export async function startCall(opts) {
     let recorded = null;
     try { if (recorder) recorded = await recorder.stop(); } catch { /* ignore */ }
     cleanupMedia();
-    try { opts.onEnded?.({ answered: !!answeredAt }); } catch { /* ignore */ }
+    try { opts.onEnded?.({ answered: !!answeredAt, seconds: answeredAt ? Math.round((endedAt - answeredAt) / 1000) : 0 }); } catch { /* ignore */ }
     if (recorded && callId && answeredAt) holdRecording(profile, callId, dial.id, recorded).then((saved) => { if (saved) opts.onRecordingSaved?.(); }, () => {});
     if (callId) {
       const patch = { ended_at: endedAt.toISOString(), answered: !!answeredAt };
