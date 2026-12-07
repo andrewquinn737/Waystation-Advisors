@@ -28,7 +28,7 @@ const GROUPS = [
 const byName = (a, b) => (a.d.company_name || a.d.full_name || "").localeCompare(b.d.company_name || b.d.full_name || "", undefined, { sensitivity: "base" });
 const byCallback = (a, b) => (a.d.callback_at ? Date.parse(a.d.callback_at) : Infinity) - (b.d.callback_at ? Date.parse(b.d.callback_at) : Infinity) || byName(a, b);
 const byNext = (a, b) => String(a.next?.due_on || "9999").localeCompare(String(b.next?.due_on || "9999")) || byName(a, b);
-const SORT = { 1: null, 2: null, 4: byCallback, 5: byCallback, 8: byNext };
+const SORT = { 1: null, 2: null, 4: byCallback, 5: byCallback, 7: byNext, 8: byNext };
 const sameDay = (a, b) => a.toDateString() === b.toDateString();
 function callbackText(iso) {
   const d = new Date(iso), now = new Date(), day = 86400000;
@@ -84,6 +84,9 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
     if (st === "intro_call_scheduled") return 4;
     if (st === "callback_interested") return 5;
     if (st === "busy_callback") return 5;
+    // "No response, try again" (orange) dials always stay on the sheet, in the No Response list at the bottom, even while a call follow-up
+    // still has later steps waiting. (They used to disappear for everyone but admins until their next step was due.)
+    if (st === "no_response") return 7;
     if (running) return isAdmin ? 8 : 0; // in sequence, nothing due today (due steps were already placed in groups 1-2)
     // A sequence that ran its course without reaching the owner (email 5-step or the 3-step call follow-up)
     if (seq && d.seq_state === "completed" && (st === "no_response" || st === "uncontacted")) return 7;
@@ -123,7 +126,7 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
     buckets.get(2).unshift(...laterToday.sort((a, b) => a.cb - b.cb));
     for (const d of mine) {
       if (placed.has(d.id) || (isHidden && isHidden(d))) continue;
-      const g = groupFor(d); if (g && buckets.has(g)) buckets.get(g).push(g === 8 ? { d, next: nextByDial.get(d.id) } : { d });
+      const g = groupFor(d); if (g && buckets.has(g)) buckets.get(g).push(g === 8 || g === 7 ? { d, next: nextByDial.get(d.id) } : { d });
     }
     return myGroups.map((g) => {
       const items = buckets.get(g.n), sort = SORT[g.n] === undefined ? byName : SORT[g.n];
@@ -134,8 +137,8 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
   }
 
   // ---- render --------------------------------------------------------------------------------------------------
-  // Only groups 1-3 (past due, due today, not called yet) start open; the rest are one tap away.
-  const isOpen = (g) => (openState.has(g.n) ? openState.get(g.n) : g.n <= 3);
+  // Groups 1-3 (past due, due today, not called yet) and No Response (the orange list at the bottom) start open; the rest are one tap away.
+  const isOpen = (g) => (openState.has(g.n) ? openState.get(g.n) : g.n <= 3 || g.n === 7); // the No Response list at the bottom starts open too
   function rowHtml(g, it) {
     const { d, t } = it, who = [d.full_name, [d.city, d.state].filter(Boolean).join(", ")].filter(Boolean).join(" · ");
     const bits = []; // the group header already says which group this is
@@ -153,6 +156,9 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
       const c = callbackText(new Date(it.cb).toISOString());
       bits.push(`<b class="dh-do">${it.cb <= Date.now() ? "Missed callback" : "Callback"}</b>`);
       bits.push(esc(c.text));
+    } else if (g.n === 7 && it.next) {
+      const nx = it.next, NEXT = { email: "Email", followup_email: "Follow-up email", ...KIND };
+      bits.push(`Next: ${esc(NEXT[nx.kind] || nx.kind)} · ${esc(new Date(nx.due_on + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }))}`);
     } else if (g.n === 8) {
       const nx = it.next, NEXT = { email: "Email", followup_email: "Follow-up email", ...KIND };
       if (d.seq_state === "awaiting_copy") bits.push("First email not sent yet");
@@ -281,13 +287,14 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
     refreshFollowups: loadFollowups,
     renderSheet,
     clearScope: () => setScope(""), // the warning belongs to the call sheet: gone while searching / selecting / listing every company
-    // Autodial's running order: the call-ready rows of Past due, Due today and Not called yet, in the order shown on the sheet.
+    // Autodial's running order: the call-ready rows of Past due, Due today and Not called yet, in the order shown on the sheet
+    // (plus the No Response list at the bottom when `noResponse` is set, which is what the Powerdialer asks for).
     // `kind` says which number the sequence wants: "call" = the owner's mobile, "call_company" = the office line. A callback
     // later today is skipped until it is due (5-minute grace), and LinkedIn / reply tasks are not calls.
-    callQueue() {
+    callQueue({ noResponse = false } = {}) {
       const dueBy = Date.now() + 5 * 60 * 1000, out = [];
       for (const g of buildGroups()) {
-        if (g.n > 3) continue;
+        if (g.n > 3 && !(noResponse && g.n === 7)) continue; // the Powerdialer also works the No Response list at the bottom
         for (const it of g.items) {
           if (it.t && !CALL_KINDS.includes(it.t.kind)) continue;
           if (it.cb && it.cb > dueBy) continue;

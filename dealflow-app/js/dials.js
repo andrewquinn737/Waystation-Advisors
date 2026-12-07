@@ -3245,7 +3245,7 @@ function autodialTarget(newStatus) {
 // the run then works DOWN from there, and only wraps back to the top for what is still due and not yet called.
 let runOrder = null; // { ids: [company ids in the order shown on screen], visited: Set of ids already called in this run }
 function liveCallQueue({ orange = false } = {}) {
-  if (home && sheetMode()) return home.callQueue().map((q) => ({ d: q.d, kind: q.kind }));
+  if (home && sheetMode()) return home.callQueue({ noResponse: orange }).map((q) => ({ d: q.d, kind: q.kind })); // orange = also the No Response list
   const ok = orange ? ["uncontacted", "no_response"] : ["uncontacted"];
   return visibleDials().filter((d) => ok.includes(d.contact_status || "uncontacted") && (d.mobile_phone || d.company_phone)).map((d) => ({ d, kind: "call" }));
 }
@@ -3287,7 +3287,8 @@ function runAutodial(target) {
 // ---------------------------------------------------------------------------
 // Powerdialer (setting in Dials > Advanced; profiles.powerdialer_enabled; exclusive with Autodial). Press Start (or "Powerdialer
 // from here" on any company) and it rings each owner's MOBILE down the list on its own, one after another, until you press Stop:
-//  - it only calls WHITE (not called yet) and ORANGE (no response) companies, i.e. ones where no owner has been reached;
+//  - it only calls WHITE (not called yet) and ORANGE (no response) companies, i.e. ones where no owner has been reached: the due and
+//    not-called-yet lists first, then the No Response list at the bottom of the sheet;
 //  - each mobile is rung TWICE in a row; if nobody picks up either time it is logged "No answer" (which also closes its overdue
 //    call tasks, so it comes off the Overdue / Call Today lists) and the next mobile is rung, with no card opening;
 //  - the ringing itself is silent (a barely audible tick every few seconds), and a line that rings 20 seconds without an answer is hung
