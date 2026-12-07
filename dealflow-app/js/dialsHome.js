@@ -165,7 +165,7 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
     if (g.n === 3 && !d.mobile_phone && !d.company_phone) bits.unshift("No phone number");
     const done = t ? actionHtml(t, d) : "";
     const icons = done || !rowIcons ? "" : rowIcons(d);
-    return `<div class="mobile-card clickable-row dh-row dh-g${g.n}" role="button" tabindex="0" data-d="${esc(d.id)}">
+    return `<div class="mobile-card clickable-row dh-row dh-g${g.n} dh-st-${esc(d.contact_status || "uncontacted")}" role="button" tabindex="0" data-d="${esc(d.id)}">
       <div class="mc-main"><div class="mc-name">${esc(d.company_name || d.full_name || "(no name)")}</div>
         ${bits.length ? `<div class="dh-meta${t && t.kind === "reply" ? " dh-wrap" : ""}">${bits.join(" · ")}</div>` : ""}
         <div class="mc-sub">${esc(who || "—")}</div></div>
