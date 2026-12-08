@@ -2897,7 +2897,7 @@ function renderDialModal() {
       <div class="dial-modal-header-main">
         <h2>${escapeHtml(isCreate ? "New dial" : dialDisplayName(currentDial))}</h2>
         ${subtitleHTML ? `<div class="dial-modal-subtitle">${subtitleHTML}</div>` : ""}
-        ${isViewingExisting && profile.powerdialer_enabled && !power.running && currentDial.mobile_phone ? `<div class="dial-power-row"><button type="button" class="dial-power-btn" id="powerFromHereBtn">&#9654; Powerdialer from here</button></div>` : ""}
+        ${isViewingExisting && profile.powerdialer_enabled && !power.running && powerCanCall(currentDial) ? `<div class="dial-power-row"><button type="button" class="dial-power-btn" id="powerFromHereBtn">&#9654; Powerdialer from here</button></div>` : ""}
         ${isViewingExisting ? seqPanelHTML(currentDial) : ""}
       </div>
       <div class="dial-modal-header-right">
@@ -3343,6 +3343,8 @@ function powerDial(dial, attempt = 1) {
   if (isCallActive()) { clearTimeout(power.timer); power.timer = setTimeout(() => powerDial(dial, attempt), 800); return; } // the last call bar is still closing
   clearTimeout(power.timer);
   runOrder.visited.add(dial.id);
+  // Only White (uncontacted) or Orange (no response, try again) with a mobile: re-check the live status, since it may have changed since it was queued.
+  if (!powerCanCall(dials.find((x) => x.id === dial.id) || home?.dialById?.(dial.id) || dial)) { powerAdvance(0); return; }
   clearTimeout(power.ringTimer); clearTimeout(power.openTimer); stopBeep();
   Object.assign(power, { current: dial.id, cursor: dial.id, attempt, talking: false, callOver: false, gotOutcome: false, settled: false, paused: false, revealed: false, answeredAt: 0, heard: "", voicemail: false });
   if (attempt === 1) power.called++;

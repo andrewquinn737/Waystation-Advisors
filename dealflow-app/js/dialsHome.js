@@ -18,11 +18,11 @@ const dayDiff = (a, b) => Math.round((Date.parse(a) - Date.parse(b)) / 86400000)
 
 // Priority groups, top to bottom. Number + label carry the meaning; colour (css/dialsHome.css) is only a faint 3px stripe.
 // n is the internal group id (CSS stripe colour); the number on screen is the position in the list this person sees.
-// Busy callbacks share "Callback - Interested"; a finished sequence shares "No Response". "In sequence" is admins only.
+// Busy callbacks share "Callback - Interested"; a finished sequence shares "No Response". "In sequence" (emailing / waiting on a later call step) is shown to everyone, so no company on a tab is ever hidden.
 const GROUPS = [
   { n: 1, label: "Overdue Calls" }, { n: 2, label: "Call Today" }, { n: 3, label: "Call Whenever" }, { n: 4, label: "Intro Calls" },
   { n: 5, label: "Callback - Interested" }, { n: 7, label: "No Response" },
-  { n: 8, label: "In sequence", adminOnly: true }, // emailing or in the 3-step call follow-up; nothing due yet (shows the next step + date)
+  { n: 8, label: "In sequence" }, // emailing or in the 3-step call follow-up; nothing due yet (shows the next step + date)
   { n: 10, label: "Dead Number" }, { n: 11, label: "Not Interested" },
 ];
 const byName = (a, b) => (a.d.company_name || a.d.full_name || "").localeCompare(b.d.company_name || b.d.full_name || "", undefined, { sensitivity: "base" });
@@ -87,14 +87,14 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
     // "No response, try again" (orange) dials always stay on the sheet, in the No Response list at the bottom, even while a call follow-up
     // still has later steps waiting. (They used to disappear for everyone but admins until their next step was due.)
     if (st === "no_response") return 7;
-    if (running) return isAdmin ? 8 : 0; // in sequence, nothing due today (due steps were already placed in groups 1-2)
+    if (running) return 8; // in sequence, nothing due today (due steps were already placed in groups 1-2); everyone sees these
     // A sequence that ran its course without reaching the owner (email 5-step or the 3-step call follow-up)
     if (seq && d.seq_state === "completed" && (st === "no_response" || st === "uncontacted")) return 7;
     if (st === "no_response") return 7;
     if (st === "unable_to_contact") return 10;
     if (st === "not_interested") return 11;
     if (st === "uncontacted") return 3;
-    return 0;
+    return 3; // any other / unknown status: still listed (never hidden), with the not-called-yet dials
   }
   function buildGroups() {
     otherCount = 0;
@@ -126,7 +126,8 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
     buckets.get(2).unshift(...laterToday.sort((a, b) => a.cb - b.cb));
     for (const d of mine) {
       if (placed.has(d.id) || (isHidden && isHidden(d))) continue;
-      const g = groupFor(d); if (g && buckets.has(g)) buckets.get(g).push(g === 8 || g === 7 ? { d, next: nextByDial.get(d.id) } : { d });
+      let g = groupFor(d); if (!buckets.has(g)) g = 3; // every company on the tab lands in some list (only the Categories filter hides one)
+      buckets.get(g).push(g === 8 || g === 7 ? { d, next: nextByDial.get(d.id) } : { d });
     }
     return myGroups.map((g) => {
       const items = buckets.get(g.n), sort = SORT[g.n] === undefined ? byName : SORT[g.n];
