@@ -99,3 +99,25 @@
   background: color-mix(in srgb, var(--warn, #b26a00) 10%, transparent); color: var(--warn, #b26a00); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
 .dh-warn-btn.dh-warn-off { border-color: var(--border); background: none; color: var(--accent-text); font-weight: 600; }
 .dh-warn-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* ---- Dials page: one plain alphabetical sheet; each row carries a TAG for where it is in the sequence ---- */
+.dial-tag { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--text-muted-strong);
+  font-size: 11px; font-weight: 600; line-height: 1.6; white-space: nowrap; vertical-align: middle; }
+.dial-tag-overdue { background: #fbe4e1; border-color: #e0a29b; color: #8f2d22; }
+.dial-tag-today { background: #e3edfb; border-color: #9db9e3; color: #24508f; }
+.dial-tag-whenever { background: #eef0f3; border-color: #c5cad2; color: #4a5260; }
+.dial-tag-intro { background: #e0f5e8; border-color: #8fd0a6; color: #1f6b3b; }
+.dial-tag-callback { background: #fff2d6; border-color: #e6c36e; color: #7a5a10; }
+.dial-tag-wait { background: #f3f3f3; border-color: #d3d3d3; color: #777; }
+.dial-tag-done { background: #e9e9e9; border-color: #c4c4c4; color: #666; }
+@media (prefers-color-scheme: dark) {
+  .dial-tag { background: #23262b; border-color: #444a53; color: #c4c9d1; }
+  .dial-tag-overdue { background: #3a1f1c; border-color: #7a3a33; color: #f0b3ab; }
+  .dial-tag-today { background: #1b2a40; border-color: #36507e; color: #a9c4ef; }
+  .dial-tag-intro { background: #12301d; border-color: #2d6a45; color: #9fdcb5; }
+  .dial-tag-callback { background: #362b11; border-color: #7a6320; color: #ecd18a; }
+}
+/* phone cards: the name keeps its ellipsis and the tag sits beside it, one compact line */
+.mc-name-tag { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.mc-name-tag .mc-name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-name-tag .dial-tag { flex: none; margin-left: 0; }

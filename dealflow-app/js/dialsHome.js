@@ -38,8 +38,8 @@ function callbackText(iso) {
   return { text: `${when} ${time}`, missed: d.getTime() < Date.now() - 30 * 60000 };
 }
 
-export function initDialsHome({ profile, getList, getDials, openCard, isSheet, isHidden, rowIcons, wireIcons, loadFailed, loadFailedHtml }) {
-  let tasks = [], taskDials = [], followErr = "", firstLoadDone = false, slowLoad = false;
+export function initDialsHome({ profile, getList, getDials, openCard, isSheet, isHidden, rowIcons, wireIcons, loadFailed, loadFailedHtml, onChange }) {
+  let tasks = [], taskDials = [], tagIdx = null, followErr = "", firstLoadDone = false, slowLoad = false;
   const isAdmin = profile?.role === "admin";
   const myGroups = GROUPS.filter((g) => !g.adminOnly || isAdmin).map((g, i) => ({ ...g, num: i + 1 }));
   let nextByDial = new Map(); // dial_id -> its next upcoming step (for group 8 "In sequence")
@@ -73,7 +73,9 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
     for (const u of up || []) if (!nextByDial.has(u.dial_id)) nextByDial.set(u.dial_id, u);
     tasks = fresh.filter((t) => byId.has(t.dial_id));
     firstLoadDone = true;
+    tagIdx = null; // the tasks changed: tags are worked out again
     if (isSheet()) renderSheet();
+    try { onChange?.(); } catch { /* the page re-draws its list */ }
   }
 
   // ---- the sheet: which group does a company belong in? ------------------------------------------------------------
@@ -96,6 +98,51 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
     if (st === "uncontacted") return 3;
     return 3; // any other / unknown status: still listed (never hidden), with the not-called-yet dials
   }
+  // ---- tags: where a company is in the sequence ---------------------------------------------------------------------
+  // The Dials page is one plain alphabetical sheet; every row carries one of these tags and the sheet is ordered by tag first
+  // (Overdue, Call today, Call whenever, ...), then by name. The Powerdialer / Autodial only ever work the first three.
+  const TAGS = {
+    overdue: { rank: 1, key: "overdue", label: "Overdue" },
+    today: { rank: 2, key: "today", label: "Call today" },
+    whenever: { rank: 3, key: "whenever", label: "Call whenever" },
+    intro: { rank: 4, key: "intro", label: "Intro call" },
+    callback: { rank: 5, key: "callback", label: "Callback" },
+    wait: { rank: 6, key: "wait", label: "No need to call" }, // called already; the next round is not due yet (or the sequence is finished)
+    done: { rank: 7, key: "done", label: "Calls complete" }, // not interested / unable to contact
+  };
+  function tasksByDial() {
+    if (!tagIdx) { tagIdx = new Map(); for (const t of tasks) (tagIdx.get(t.dial_id) || tagIdx.set(t.dial_id, []).get(t.dial_id)).push(t); }
+    return tagIdx;
+  }
+  const sameLocalDay = (ms) => new Date(ms).toLocaleDateString("en-CA", { timeZone: tz }) === localDate(tz);
+  function tagFor(d) {
+    const st = d.contact_status || "uncontacted", ts = tasksByDial().get(d.id) || [], today = localDate(tz);
+    const callTask = ts.find((t) => CALL_KINDS.includes(t.kind)) || null;
+    const base = { callKind: callTask?.kind || null, callable: !ts.length || !!callTask };
+    if (ts.length) {
+      const late = ts.some((t) => t.due_on && t.due_on < today);
+      const t = { ...(late ? TAGS.overdue : TAGS.today), ...base };
+      if (!callTask) t.label = late ? "Overdue" : "Due today"; // a reply / LinkedIn step, not a call
+      return t;
+    }
+    // A callback promised to an owner: missed ones are Overdue, the rest of today's are Call today (with the time).
+    if (d.callback_at && ["callback_interested", "busy_callback"].includes(st)) {
+      const at = Date.parse(d.callback_at);
+      if (!isNaN(at)) {
+        if (at <= Date.now()) return { ...TAGS.overdue, ...base, cb: at, sub: callbackText(d.callback_at).text };
+        if (sameLocalDay(at)) return { ...TAGS.today, ...base, cb: at, sub: callbackText(d.callback_at).text };
+      }
+    }
+    const g = groupFor(d), next = nextByDial.get(d.id);
+    if (g === 4 || g === 5) return { ...(g === 4 ? TAGS.intro : TAGS.callback), ...base, sub: d.callback_at ? callbackText(d.callback_at).text : "" };
+    if (g === 7 || g === 8) {
+      const when = next?.due_on ? new Date(next.due_on + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "";
+      return { ...TAGS.wait, ...base, sub: when ? `next ${when}` : "" };
+    }
+    if (g === 10 || g === 11) return { ...TAGS.done, ...base, sub: g === 11 ? "Not interested" : "Unable to contact" };
+    return { ...TAGS.whenever, ...base };
+  }
+
   function buildGroups() {
     otherCount = 0;
     const today = localDate(tz), list = getList(), mine = list ? getDials().filter((d) => d.list_id === list.id) : [];
@@ -287,6 +334,7 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
     openCall(id) { const set = visibleDials(); openCard(set, set.findIndex((x) => x.id === id)); },
     refreshFollowups: loadFollowups,
     renderSheet,
+    tagFor,
     clearScope: () => setScope(""), // the warning belongs to the call sheet: gone while searching / selecting / listing every company
     // Autodial's running order: the call-ready rows of Past due, Due today and Not called yet, in the order shown on the sheet
     // (plus the No Response list at the bottom when `noResponse` is set, which is what the Powerdialer asks for).
@@ -309,7 +357,7 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
     callTaskFor: (dialId) => tasks.find((t) => t.dial_id === dialId && CALL_KINDS.includes(t.kind)) || null,
     // Every open call task for a company: a 3-step call follow-up can have up to three due at once (one overdue, two today).
     callTasksFor: (dialId) => tasks.filter((t) => t.dial_id === dialId && CALL_KINDS.includes(t.kind)),
-    taskDone(id) { tasks = tasks.filter((t) => t.id !== id); if (isSheet()) renderSheet(); },
+    taskDone(id) { tasks = tasks.filter((t) => t.id !== id); tagIdx = null; if (isSheet()) renderSheet(); try { onChange?.(); } catch { /* the page re-draws its list */ } },
   };
   document.addEventListener("visibilitychange", () => { if (!document.hidden) loadFollowups(); });
   loadFollowups();

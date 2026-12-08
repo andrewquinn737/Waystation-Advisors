@@ -286,7 +286,9 @@ export async function startCall(opts) {
     finished = true;
     if (callId) await supabase.from("calls").update({ ended_at: new Date().toISOString(), transcribed: false, skip_reason: "not_connected" }).eq("id", callId);
     cleanupMedia(); panel.close();
-    try { opts.onFailed?.(); } catch { /* ignore */ }
+    let handled = false;
+    try { handled = opts.onFailed?.({ reason: "not_connected" }) === true; } catch { /* ignore */ } // the Powerdialer logs it itself and moves on, no pop-up
+    if (handled) return;
     showNotice("The in-app call couldn't connect, so nothing was recorded for this contact. You can call from your phone instead.", {
       title: "Call didn't connect", actionLabel: "Call from my phone",
       onAction: () => { opts.fallbackTel(phone); },
