@@ -2603,8 +2603,8 @@ function renderDialsTable() {
             (d, i) => `
           <tr class="clickable-row" role="button" tabindex="0" data-index="${i}" style="background:${statusInfo(d.contact_status).bg};">
             ${selectMode ? `<td>${selectCircleHTML(d)}</td>` : ""}
-            <td data-label="Name">${escapeHtml(dialDisplayName(d))}</td>
-            <td class="muted" data-label="Company">${escapeHtml(d.company_name || "—")}${searchPoolActive ? ` <span class="search-tab-tag">${escapeHtml(searchTabName(d))}</span>` : ""}<div class="dial-tag-row">${tagPillHTML(d)}</div></td>
+            <td data-label="Name">${escapeHtml(dialDisplayName(d))} ${tagPillHTML(d)}</td>
+            <td class="muted" data-label="Company">${escapeHtml(d.company_name || "—")}${searchPoolActive ? ` <span class="search-tab-tag">${escapeHtml(searchTabName(d))}</span>` : ""}</td>
             <td class="muted" data-label="Location">${escapeHtml(dialLocation(d))}</td>
             <td class="muted" data-label="Phone">${escapeHtml(d.mobile_phone || d.company_phone || "—")}</td>
             <td class="muted" data-label="Email">${escapeHtml(d.email || "—")}</td>
@@ -2624,9 +2624,9 @@ function renderDialsTable() {
           (d, i) => `
         <div class="mobile-card clickable-row" role="button" tabindex="0" data-index="${i}" style="background:${statusInfo(d.contact_status).bg}; border-color:${statusInfo(d.contact_status).border};">
           <div class="mc-main">
-            <div class="mc-name">${escapeHtml(dialDisplayName(d))}</div>
+            <div class="mc-name mc-name-tag"><span class="mc-name-text">${escapeHtml(dialDisplayName(d))}</span>${tagPillHTML(d)}</div>
             <div class="mc-sub">${escapeHtml(dialCompanyAndLocation(d))}${searchPoolActive ? ` <span class="search-tab-tag">${escapeHtml(searchTabName(d))}</span>` : ""}</div>
-            <div class="dial-tag-row">${tagPillHTML(d)}</div>
+            <div class="dial-tag-row"></div>
           </div>
           ${
             selectMode
@@ -2679,6 +2679,28 @@ function renderDialsTable() {
   if (selectMode) {
     els.selectAllBtn.classList.toggle("active", visible.every((d) => selectedDialIds.has(d.id)));
   }
+  layoutTagPills();
+  syncPowerIdleHeight();
+}
+// A phone card's tag sits right after the owner's name. When it does not fit there (for example "Calls complete . Unable to contact"), it drops to
+// the bottom line, starting at the same left edge as the name and company.
+function layoutTagPills() {
+  const root = els.dialsTableWrap;
+  root.querySelectorAll(".mobile-card").forEach((card) => {
+    const main = card.querySelector(".mc-main"), top = card.querySelector(".mc-name"), tag = card.querySelector(".dial-tag"), bottom = card.querySelector(".dial-tag-row");
+    const text = top?.querySelector(".mc-name-text");
+    if (!main || !tag || !bottom || !text) return;
+    top.appendChild(tag); // try beside the name first
+    if (main.clientWidth && text.scrollWidth + tag.offsetWidth + 8 > main.clientWidth) bottom.appendChild(tag);
+  });
+}
+{ let t = 0; window.addEventListener("resize", () => { clearTimeout(t); t = setTimeout(() => { layoutTagPills(); syncPowerIdleHeight(); }, 120); }); }
+// The Powerdialer bar above the list is exactly as tall as a tab.
+function syncPowerIdleHeight() {
+  try { // (the bar is declared further down the file: a render before that point just skips this)
+    const tab = document.querySelector(".dial-tab");
+    if (powerIdleEl && tab && tab.offsetHeight) powerIdleEl.style.height = tab.offsetHeight + "px";
+  } catch { /* not ready yet */ }
 }
 
 // ---------------------------------------------------------------------------
@@ -3614,6 +3636,7 @@ function renderPowerIdle() {
   powerIdleEl.title = "Rings each owner's mobile twice, down the top three tags (Overdue, Call today, Call whenever), and opens the company when someone picks up. To start lower down, open a company and tap Powerdialer from here.";
   powerIdleEl.innerHTML = `<div class="power-idle-text"><strong>Powerdialer on</strong> &middot; two rings each, top tags</div><button type="button" class="btn" id="powerStartBtn">Start</button>`;
   els.dialsTableWrap.parentNode.insertBefore(powerIdleEl, els.dialsTableWrap);
+  syncPowerIdleHeight();
   powerIdleEl.querySelector("#powerStartBtn").addEventListener("click", () => startPower(null));
 }
 renderPowerIdle();

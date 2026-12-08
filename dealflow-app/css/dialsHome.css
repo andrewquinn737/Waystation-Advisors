@@ -122,3 +122,11 @@
 .dial-tag-row:empty { display: none; }
 .dial-tag-row .dial-tag { margin-left: 0; }
 #dialsTableWrap .list-table td { vertical-align: middle; }
+/* Phone card: the tag sits beside the owner's name; dials.js moves it to the bottom line (.dial-tag-row) when there is no room. */
+.mc-name-tag { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.mc-name-tag .mc-name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-name-tag .dial-tag { flex: none; margin-left: 0; }
+/* Desktop table: the tag follows the name and, in a narrow column, wraps under it from the same left edge. */
+#dialsTableWrap .list-table td[data-label="Name"] .dial-tag { margin-left: 4px; }
+/* The text block fills the room beside the call/text/email icons, so dials.js can tell whether the tag fits beside the name. */
+#dialsTableWrap .mobile-card .mc-main { flex: 1 1 0; }

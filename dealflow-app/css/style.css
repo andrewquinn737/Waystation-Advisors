@@ -2216,11 +2216,13 @@ input.picker-field { cursor: pointer; color: var(--text); background-color: var(
 body.has-power-bar { padding-bottom: 76px; }
 body.has-power-bar #dialModalBackdrop { padding-bottom: calc(var(--call-bar-h, 0px) + 68px) !important; }
 .power-idle {
-  display: flex; align-items: center; gap: 10px; margin: 0 0 8px; padding: 0 6px 0 12px; min-height: 36px; border-radius: 6px; /* the height of a tab */
+  box-sizing: border-box; display: flex; align-items: center; gap: 10px; margin: 0 0 8px; padding: 0 4px 0 14px; height: 34px; border-radius: 6px; /* same height as a tab (dials.js sets the exact value) */
   background: var(--surface); border: 1px solid var(--border);
 }
+@media (max-width: 720px), (pointer: coarse) { .power-idle { height: 44px; } }
 .power-idle-text { flex: 1 1 auto; min-width: 0; font-size: 13px; line-height: 1.2; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .power-idle-text strong { color: var(--text); }
-.power-idle .btn { flex: 0 0 auto; padding: 4px 12px; font-size: 13px; min-height: 28px; }
+/* The Start button always sits inside the box: shorter than it, whatever the phone tap-size rules say. */
+.power-idle .btn { flex: 0 0 auto; box-sizing: border-box; height: calc(100% - 8px); min-height: 0 !important; padding: 0 14px; font-size: 13px; line-height: 1; display: inline-flex; align-items: center; }
 .dial-power-row { margin-top: 6px; }
 .dial-power-btn { font: inherit; font-size: 13px; font-weight: 600; padding: 6px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
