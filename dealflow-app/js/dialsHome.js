@@ -38,7 +38,7 @@ function callbackText(iso) {
   return { text: `${when} ${time}`, missed: d.getTime() < Date.now() - 30 * 60000 };
 }
 
-export function initDialsHome({ profile, getList, getDials, openCard, isSheet, isHidden, rowIcons, wireIcons, loadFailed, loadFailedHtml, onChange }) {
+export function initDialsHome({ profile, getList, getDials, openCard, isSheet, isHidden, rowIcons, wireIcons, loadFailed, loadFailedHtml, onChange, goToList }) {
   let tasks = [], taskDials = [], tagIdx = null, followErr = "", firstLoadDone = false, slowLoad = false;
   const isAdmin = profile?.role === "admin";
   const myGroups = GROUPS.filter((g) => !g.adminOnly || isAdmin).map((g, i) => ({ ...g, num: i + 1 }));
@@ -275,7 +275,25 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
     allLists = !allLists; if (allLists) { openState.set(1, true); openState.set(2, true); }
     renderSheet(); if (allLists) wrap().querySelector('[data-g="1"], [data-g="2"]')?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
-  scopeSlot()?.addEventListener("click", (e) => { if (e.target.closest("[data-scope]")) toggleScope(); });
+  // Plain sheet: the header button counts follow-ups due on your OTHER tabs; tapping it opens the tab with the most.
+  function otherTabs() {
+    const list = getList(), byId = new Map(taskDials.map((d) => [d.id, d])), per = new Map(), seen = new Set();
+    for (const t of tasks) {
+      const d = byId.get(t.dial_id); if (!d || seen.has(d.id) || (list && d.list_id === list.id)) continue;
+      seen.add(d.id); per.set(d.list_id, (per.get(d.list_id) || 0) + 1);
+    }
+    return { total: seen.size, top: [...per.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || null };
+  }
+  function renderScope() {
+    if (loadFailed && loadFailed()) return setScope("");
+    const { total } = otherTabs();
+    setScope(total ? `<button type="button" class="dh-warn-btn" data-scope aria-label="${total} follow-up${total === 1 ? "" : "s"} due on your other tabs. Open the tab with the most">${WARN}<span>${total}</span></button>` : "");
+  }
+  scopeSlot()?.addEventListener("click", (e) => {
+    if (!e.target.closest("[data-scope]")) return;
+    if (!isSheet()) { const { top } = otherTabs(); if (top) goToList?.(top); return; }
+    toggleScope();
+  });
   function renderSheet(empty) {
     if (typeof empty === "string") emptyText = empty;
     const w = wrap(); if (!w) return;
@@ -335,6 +353,7 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
     refreshFollowups: loadFollowups,
     renderSheet,
     tagFor,
+    renderScope,
     clearScope: () => setScope(""), // the warning belongs to the call sheet: gone while searching / selecting / listing every company
     // Autodial's running order: the call-ready rows of Past due, Due today and Not called yet, in the order shown on the sheet
     // (plus the No Response list at the bottom when `noResponse` is set, which is what the Powerdialer asks for).

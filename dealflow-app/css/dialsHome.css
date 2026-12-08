@@ -92,7 +92,7 @@
 .page-header-left { flex: 1 1 0; min-width: 0; }
 .page-header-left .dials-prospect-count { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .dh-scope-slot:empty { display: none; }
-.dh-scope-slot .dh-warn-btn { min-height: 44px; padding: 0 12px; white-space: nowrap; }
+.dh-scope-slot .dh-warn-btn { min-height: 36px; padding: 0 10px; white-space: nowrap; } /* tab-sized, so the dial count and the warning share the header line without overlapping */
 .dh-scope { font-size: 13px; color: var(--text-muted); padding: 2px 4px 8px; display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; }
 /* Follow-ups due in other lists: warning icon + count, one button (js/dialsHome.js renderSheet) */
 .dh-warn-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 14px; border: 1px solid color-mix(in srgb, var(--warn, #b26a00) 45%, transparent); border-radius: 10px;
@@ -117,7 +117,8 @@
   .dial-tag-intro { background: #12301d; border-color: #2d6a45; color: #9fdcb5; }
   .dial-tag-callback { background: #362b11; border-color: #7a6320; color: #ecd18a; }
 }
-/* phone cards: the name keeps its ellipsis and the tag sits beside it, one compact line */
-.mc-name-tag { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.mc-name-tag .mc-name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mc-name-tag .dial-tag { flex: none; margin-left: 0; }
+/* The tag sits on its own line under the company name (table cell and phone card). */
+.dial-tag-row { margin-top: 3px; line-height: 1; }
+.dial-tag-row:empty { display: none; }
+.dial-tag-row .dial-tag { margin-left: 0; }
+#dialsTableWrap .list-table td { vertical-align: middle; }

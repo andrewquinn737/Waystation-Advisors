@@ -2541,11 +2541,11 @@ function updateProspectCount(count) {
     els.dialsProspectCount.textContent = `${n} prospect${n === 1 ? "" : "s"} selected`;
     return;
   }
-  els.dialsProspectCount.textContent = "";
+  els.dialsProspectCount.textContent = count > 0 ? `${count} dial${count === 1 ? "" : "s"}` : "";
 }
 
 function renderDialsTable() {
-  if (!(home && sheetMode())) home?.clearScope?.();
+  home?.renderScope?.(); // the header warning: follow-ups due on your other tabs
   const sc = document.getElementById("dialsSearchCount");
   if (sc) { const q = dialSearchQuery.trim(); sc.classList.toggle("hidden", !q); if (q) { const n = visibleDials().length; sc.textContent = n === 1 ? "1 match" : `${n} matches`; } }
   if (dialsLoadFailed && currentListId) { els.dialsTableWrap.innerHTML = loadFailedHTML(); updateProspectCount(0); return; }
@@ -2603,8 +2603,8 @@ function renderDialsTable() {
             (d, i) => `
           <tr class="clickable-row" role="button" tabindex="0" data-index="${i}" style="background:${statusInfo(d.contact_status).bg};">
             ${selectMode ? `<td>${selectCircleHTML(d)}</td>` : ""}
-            <td data-label="Name">${escapeHtml(dialDisplayName(d))} ${tagPillHTML(d)}</td>
-            <td class="muted" data-label="Company">${escapeHtml(d.company_name || "—")}${searchPoolActive ? ` <span class="search-tab-tag">${escapeHtml(searchTabName(d))}</span>` : ""}</td>
+            <td data-label="Name">${escapeHtml(dialDisplayName(d))}</td>
+            <td class="muted" data-label="Company">${escapeHtml(d.company_name || "—")}${searchPoolActive ? ` <span class="search-tab-tag">${escapeHtml(searchTabName(d))}</span>` : ""}<div class="dial-tag-row">${tagPillHTML(d)}</div></td>
             <td class="muted" data-label="Location">${escapeHtml(dialLocation(d))}</td>
             <td class="muted" data-label="Phone">${escapeHtml(d.mobile_phone || d.company_phone || "—")}</td>
             <td class="muted" data-label="Email">${escapeHtml(d.email || "—")}</td>
@@ -2624,8 +2624,9 @@ function renderDialsTable() {
           (d, i) => `
         <div class="mobile-card clickable-row" role="button" tabindex="0" data-index="${i}" style="background:${statusInfo(d.contact_status).bg}; border-color:${statusInfo(d.contact_status).border};">
           <div class="mc-main">
-            <div class="mc-name mc-name-tag"><span class="mc-name-text">${escapeHtml(dialDisplayName(d))}</span>${tagPillHTML(d)}</div>
+            <div class="mc-name">${escapeHtml(dialDisplayName(d))}</div>
             <div class="mc-sub">${escapeHtml(dialCompanyAndLocation(d))}${searchPoolActive ? ` <span class="search-tab-tag">${escapeHtml(searchTabName(d))}</span>` : ""}</div>
+            <div class="dial-tag-row">${tagPillHTML(d)}</div>
           </div>
           ${
             selectMode
@@ -3610,7 +3611,8 @@ function renderPowerIdle() {
   if (powerIdleEl) return;
   powerIdleEl = document.createElement("div");
   powerIdleEl.className = "power-idle";
-  powerIdleEl.innerHTML = `<div class="power-idle-text"><strong>Powerdialer is on.</strong> It rings each owner's mobile twice, then moves down the list on its own (only the top three tags: Overdue, Call today, Call whenever), and opens the company when someone picks up, until you press Stop. Ringing is silent, with a chime when someone picks up. To start lower down, open a company and tap "Powerdialer from here".</div><button type="button" class="btn" id="powerStartBtn">Start powerdialer</button>`;
+  powerIdleEl.title = "Rings each owner's mobile twice, down the top three tags (Overdue, Call today, Call whenever), and opens the company when someone picks up. To start lower down, open a company and tap Powerdialer from here.";
+  powerIdleEl.innerHTML = `<div class="power-idle-text"><strong>Powerdialer on</strong> &middot; two rings each, top tags</div><button type="button" class="btn" id="powerStartBtn">Start</button>`;
   els.dialsTableWrap.parentNode.insertBefore(powerIdleEl, els.dialsTableWrap);
   powerIdleEl.querySelector("#powerStartBtn").addEventListener("click", () => startPower(null));
 }
@@ -4483,6 +4485,7 @@ home = initDialsHome({
   loadFailedHtml: () => loadFailedHTML(),
   openCard: openCardFrom,
   isSheet: sheetMode,
+  goToList: (id) => { currentListId = id; archiveMenuTabId = null; renderTabs(); },
   onChange: () => renderDialsTable(), // follow-ups loaded / one closed: the tags on the sheet are worked out again
   isHidden: (d) => hiddenStatuses.has(d.contact_status || "uncontacted"),
   rowIcons: (d) => contactActionIcons({

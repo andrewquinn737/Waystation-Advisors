@@ -2216,14 +2216,11 @@ input.picker-field { cursor: pointer; color: var(--text); background-color: var(
 body.has-power-bar { padding-bottom: 76px; }
 body.has-power-bar #dialModalBackdrop { padding-bottom: calc(var(--call-bar-h, 0px) + 68px) !important; }
 .power-idle {
-  display: flex; align-items: center; gap: 12px; margin: 0 0 12px; padding: 10px 12px; border-radius: 12px;
+  display: flex; align-items: center; gap: 10px; margin: 0 0 8px; padding: 0 6px 0 12px; min-height: 36px; border-radius: 6px; /* the height of a tab */
   background: var(--surface); border: 1px solid var(--border);
 }
-.power-idle-text { flex: 1 1 auto; min-width: 0; font-size: 13px; line-height: 1.4; color: var(--text-muted); }
+.power-idle-text { flex: 1 1 auto; min-width: 0; font-size: 13px; line-height: 1.2; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .power-idle-text strong { color: var(--text); }
-.power-idle .btn { flex: 0 0 auto; }
+.power-idle .btn { flex: 0 0 auto; padding: 4px 12px; font-size: 13px; min-height: 28px; }
 .dial-power-row { margin-top: 6px; }
 .dial-power-btn { font: inherit; font-size: 13px; font-weight: 600; padding: 6px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
-@media (max-width: 480px) {
-  .power-idle { flex-direction: column; align-items: stretch; }
-}
