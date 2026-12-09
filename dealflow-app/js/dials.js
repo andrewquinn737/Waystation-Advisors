@@ -24,6 +24,7 @@ import { wireNotificationsToggle } from "./notifications.js";
 import { createImportWizard } from "./importWizard.js";
 import { startCall, isCallActive, isCallAnswered, hangupActiveCall, primeAudio } from "./callSession.js";
 import { callBlocked } from "./testCallGuard.js";
+import { toE164 } from "./phoneUtil.js";
 import { wireDialerToggles, wireProfileToggle } from "./autodial.js";
 import { looksLikeVoicemail } from "./voicemail.js";
 import { startBeepWatch } from "./beepDetect.js";
@@ -669,7 +670,13 @@ function placeCall(dial, phone, method) {
     onRecordingSaved: () => { if (currentDial?.id === dial.id) loadDialTranscript(); },
     // The phone's own dialer takes over when the in-app call can't start (blocked microphone, no line). A powerdialer run can't
     // continue that way, so it stops and says why instead of opening the phone's dialer call after call.
-    fallbackTel: (num) => {
+    fallbackTel: (num, why) => {
+      // This one number can't be placed in-app (not a US number, state and area code unknown): skip the company, keep the run going.
+      if (power.running && power.current === dial.id && why === "number") {
+        power.settled = true; clearTimeout(power.watch); clearTimeout(power.ringTimer);
+        showToast("Skipped " + (dial.full_name || "a company") + ": that number can't be dialed in the app.");
+        powerAdvance(300); return;
+      }
       if (power.running) { stopPower("Powerdialer stopped: in-app calling isn't available right now. Nothing was dialed on your phone."); return; }
       dialViaPhone(dial, method, num);
     },
@@ -3361,7 +3368,14 @@ let powerBarEl = null, powerIdleEl = null;
 // White (not called yet) or orange (no response) with a mobile: nobody has reached the owner. Callbacks, interested, not interested and
 // accepted dials are never picked.
 const POWER_STATUSES = ["uncontacted", "no_response"];
-const powerCanCall = (d) => !!d.mobile_phone && POWER_STATUSES.includes(d.contact_status || "uncontacted");
+// The first number in the mobile field that can really be dialed in-app (a US number). A field holding two numbers ("A / B"), an
+// extension, or a foreign / mistyped number used to stop the whole run with "in-app calling isn't available"; now such a company is
+// dialed on its first usable number, or skipped when it has none.
+function powerPhone(d) {
+  for (const part of String(d?.mobile_phone || "").split(/[\/;,|\n]|\bor\b|\bext\b\.?|\bx\d/i)) if (toE164(part)) return part.trim();
+  return null;
+}
+const powerCanCall = (d) => !!powerPhone(d) && POWER_STATUSES.includes(d.contact_status || "uncontacted");
 // ...and only from the top three tags: a company that was already rung twice (No need to call) or is complete is never picked.
 const powerOk = (d) => powerCanCall(d) && !(home?.tagFor && home.tagFor(d).rank > 3);
 
@@ -3404,7 +3418,7 @@ function powerDial(dial, attempt = 1) {
   Object.assign(power, { current: dial.id, cursor: dial.id, attempt, talking: false, callOver: false, gotOutcome: false, settled: false, paused: false, revealed: false, answeredAt: 0, heard: "", voicemail: false });
   if (attempt === 1) power.called++;
   renderPowerBar();
-  placeCall(dial, dial.mobile_phone, "mobile");
+  placeCall(dial, powerPhone(dial) || dial.mobile_phone, "mobile");
   // A call that never started (no cell number on the profile, test lock, ...) gives no callback; don't sit there "calling" forever.
   clearTimeout(power.watch);
   power.watch = setTimeout(() => { if (power.running && power.current === dial.id && !power.settled && !isCallActive()) stopPower("Powerdialer stopped: the call couldn't start."); }, 4000);
