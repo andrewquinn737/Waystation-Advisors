@@ -5,21 +5,9 @@ import { escapeHtml } from "./clientForm.js";
 
 let el = null;
 
-// A voicemail greeting (or "forwarded to voicemail") from their side, and nothing more from them once the caller started talking.
-// A call screener ("record your name… please stay on the line") answers again after the caller speaks, so it is not voicemail.
-const VM = /\b(voice ?mail|mailbox|leave (me )?(a|your) (message|name)|after the (tone|beep)|not available|can'?t (get to|come to|take) (the|your) (phone|call))/i;
-function soundsLikeVoicemail(lines) {
-  const first = lines.findIndex((l) => l.speaker === "intern");
-  const before = (first < 0 ? lines : lines.slice(0, first)).filter((l) => l.speaker !== "intern");
-  const after = first < 0 ? [] : lines.slice(first).filter((l) => l.speaker !== "intern");
-  return before.some((l) => VM.test(l.text)) && after.length === 0;
-}
-
 const DEFAULT_OUTCOMES = [["callback_interested", "Talked – interested"], ["busy_callback", "Call back"], ["no_response", "No answer"], ["not_interested", "Not interested"], ["unable_to_contact", "Wrong / dead number"]];
 
-// needsOutcome(): true while this call still has no outcome; Close and Next company wait for one then.
-// onSuggest(status | null): called once the call ends, with the outcome the transcript points to (voicemail -> "no_response").
-export function openCallPanel({ name, company, onHangup, onMute, onDtmf, onOutcome, onNext, outcomes, needsOutcome, onSuggest }) {
+export function openCallPanel({ name, company, onHangup, onMute, onDtmf, onOutcome, onNext, outcomes }) {
   const OUTCOMES = outcomes?.length ? outcomes : DEFAULT_OUTCOMES;
   el?.remove();
   el = document.createElement("div");
@@ -118,37 +106,21 @@ export function openCallPanel({ name, company, onHangup, onMute, onDtmf, onOutco
       $(".call-keypad")?.classList.add("hidden");
       const h = el.querySelector('[data-act="hangup"]');
       h.textContent = "Close"; h.classList.remove("call-hangup"); h.classList.add("secondary");
-      const box = $(".call-panel-outcome");
-      const askFirst = () => {
-        const m = box.querySelector(".call-outcome-msg");
-        if (m) m.textContent = "Pick how the call went first, so it is counted.";
-        box.classList.add("needs-outcome");
-      };
-      h.onclick = () => { if (needsOutcome?.()) return askFirst(); this.close(); };
-      const suggest = onOutcome && soundsLikeVoicemail(lines) ? "no_response" : null;
-      onSuggest?.(suggest);
+      h.onclick = () => this.close();
       // One tap logs the outcome (written to the dial AND linked to this call by the database), another moves to the next company.
+      const box = $(".call-panel-outcome");
       if (onOutcome || onNext) {
         box.classList.remove("hidden");
-        box.innerHTML = (onOutcome ? `<div class="call-outcome-label">How did it go?${suggest ? ` <span class="call-outcome-hint">Sounds like voicemail</span>` : ""}</div><div class="call-outcome-chips">${OUTCOMES.map(([v, l]) => `<button type="button" class="btn secondary call-outcome-chip${v === suggest ? " suggested" : ""}" data-v="${v}">${l}</button>`).join("")}</div><div class="call-outcome-msg help-text"></div>` : "") +
+        box.innerHTML = (onOutcome ? `<div class="call-outcome-label">How did it go?</div><div class="call-outcome-chips">${OUTCOMES.map(([v, l]) => `<button type="button" class="btn secondary call-outcome-chip" data-v="${v}">${l}</button>`).join("")}</div><div class="call-outcome-msg help-text"></div>` : "") +
           (onNext ? `<button type="button" class="btn call-next" data-act="next">Next company</button>` : "");
         box.querySelectorAll(".call-outcome-chip").forEach((b) => onTap(b, async () => {
           const ok = await onOutcome(b.dataset.v);
-          if (ok) box.classList.remove("needs-outcome");
           box.querySelectorAll(".call-outcome-chip").forEach((x) => x.classList.toggle("active", ok && x === b));
           box.querySelector(".call-outcome-msg").textContent = ok ? (b.dataset.v === "busy_callback" || b.dataset.v === "callback_interested" ? "Saved. Pick the callback time." : b.dataset.v === "intro_call_scheduled" ? "Saved. Enter the intro call time." : "Saved to this call.") : "Not saved. Open the company card to set the outcome, or check what is missing.";
         }));
         const nx = box.querySelector('[data-act="next"]');
-        if (nx) onTap(nx, () => { if (needsOutcome?.()) return askFirst(); this.close(); onNext(); });
+        if (nx) onTap(nx, () => { this.close(); onNext(); });
       }
-    },
-    // An outcome saved elsewhere (No answer logged by itself, or picked on the card) shows on the bar too.
-    markOutcome(v) {
-      if (!barEl.isConnected) return;
-      const box = barEl.querySelector(".call-panel-outcome");
-      box.classList.remove("needs-outcome");
-      box.querySelectorAll(".call-outcome-chip").forEach((x) => x.classList.toggle("active", x.dataset.v === v));
-      const m = box.querySelector(".call-outcome-msg"); if (m) m.textContent = "Saved to this call.";
     },
     summary(text) {
       const s = $(".call-panel-summary");
