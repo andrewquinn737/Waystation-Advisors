@@ -2198,3 +2198,10 @@ input.picker-field { cursor: pointer; color: var(--text); background-color: var(
   background-repeat: no-repeat; background-position: right 12px center; }
 
 .thread-detail-subject:focus { outline: none; }
+/* call bar: the outcome the transcript points to (voicemail -> No answer), and the nudge when Close / Next is tapped first */
+.call-outcome-chip.suggested:not(.active) { border-color: var(--tone); box-shadow: inset 0 0 0 1px var(--tone); }
+.call-outcome-hint { font-size: 12px; font-weight: 500; color: var(--text-muted); margin-left: 6px; }
+.call-panel-outcome.needs-outcome .call-outcome-msg { color: var(--danger, #b42318); font-weight: 600; }
+/* the bar's chips stay visible while a call still needs its outcome, even with the card open */
+body:has(#dialModalBackdrop:not(.hidden)) .call-panel .call-panel-outcome.needs-outcome .call-outcome-chips,
+body:has(#dialModalBackdrop:not(.hidden)) .call-panel .call-panel-outcome.needs-outcome .call-outcome-label { display: flex; }

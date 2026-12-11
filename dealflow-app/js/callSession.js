@@ -94,7 +94,7 @@ export async function startCall(opts) {
     name: dial.full_name || dial.company_name, company: dial.company_name,
     onHangup: () => { try { call?.hangup(); } catch { /* ignore */ } if (!call) finish("Call cancelled"); },
     onMute: (m) => setMuted(m),
-    onOutcome: opts.onOutcome, onNext: opts.onNext, outcomes: opts.outcomes,
+    onOutcome: opts.onOutcome, onNext: opts.onNext, outcomes: opts.outcomes, needsOutcome: opts.needsOutcome, onSuggest: opts.onSuggest,
     onDtmf: (d) => { try { call?.dtmf(d); } catch { /* call not connected yet */ } },
   });
 
@@ -345,7 +345,7 @@ export async function startCall(opts) {
         if (!answeredAt && !ringing && !finished) { await notConnected(c); return; }
         const unanswered = !answeredAt && !finished;
         await finish(answeredAt ? "Call ended" : "No answer");
-        if (unanswered) opts.onNoAnswer?.(); // rang out (or the caller gave up while it rang): nobody picked up
+        if (unanswered && (await opts.onNoAnswer?.())) panel.markOutcome("no_response"); // rang out (or the caller gave up while it rang): nobody picked up
       }
     });
     client.connect();
