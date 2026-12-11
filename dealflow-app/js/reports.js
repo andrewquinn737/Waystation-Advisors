@@ -387,7 +387,7 @@ export function wireReportsPopup({ profile, isAdminSync, els, escapeHtml }) {
     const periodStartStr = isoDate(selectedPeriodStart);
     const { data } = await supabase
       .from("report_dial_rollups")
-      .select("user_id, buyer_id, calls_made, attempted_contacts, owners_talked, owners_agreed_to_intro_call, intro_calls_completed")
+      .select("user_id, buyer_id, calls_made, dials_placed, attempted_contacts, owners_talked, owners_agreed_to_intro_call, intro_calls_completed")
       .in("user_id", accountIds)
       .eq("period_type", periodType)
       .eq("period_start", periodStartStr);
@@ -397,6 +397,7 @@ export function wireReportsPopup({ profile, isAdminSync, els, escapeHtml }) {
       return {
         name: a.full_name,
         callsMade: myDialRows.reduce((s, r) => s + r.calls_made, 0),
+        dialsPlaced: myDialRows.reduce((s, r) => s + (r.dials_placed || 0), 0),
         attemptedContacts: myDialRows.reduce((s, r) => s + r.attempted_contacts, 0),
         ownersTalked: myDialRows.reduce((s, r) => s + r.owners_talked, 0),
         ownersAgreed: myDialRows.reduce((s, r) => s + r.owners_agreed_to_intro_call, 0),
@@ -732,18 +733,19 @@ export function wireReportsPopup({ profile, isAdminSync, els, escapeHtml }) {
     const totals = rows.reduce(
       (acc, r) => ({
         callsMade: acc.callsMade + r.callsMade,
+        dialsPlaced: acc.dialsPlaced + r.dialsPlaced,
         attemptedContacts: acc.attemptedContacts + r.attemptedContacts,
         ownersTalked: acc.ownersTalked + r.ownersTalked,
         ownersAgreed: acc.ownersAgreed + r.ownersAgreed,
         introCompleted: acc.introCompleted + r.introCompleted,
       }),
-      { callsMade: 0, attemptedContacts: 0, ownersTalked: 0, ownersAgreed: 0, introCompleted: 0 }
+      { callsMade: 0, dialsPlaced: 0, attemptedContacts: 0, ownersTalked: 0, ownersAgreed: 0, introCompleted: 0 }
     );
     if (!rows.length) { lastTableData = { columns: [], rows: [] }; els.reportsTableWrap.innerHTML = `<div class="empty-state">No accounts selected. Choose who to include under Accounts visible.</div>`; return; }
     rows = rows.slice().sort((a, b) => b.callsMade - a.callsMade || b.attemptedContacts - a.attemptedContacts || String(a.name).localeCompare(String(b.name)));
-    const columns = ["Account", callsLabel, "Attempted contacts", "Owners talked to", "Owners agreed to intro call", "Intro calls completed (confirmed leads)"];
-    const dataRows = rows.map((r) => [r.name, r.callsMade, r.attemptedContacts, r.ownersTalked, r.ownersAgreed, r.introCompleted]);
-    const totalsRow = ["Totals", totals.callsMade, totals.attemptedContacts, totals.ownersTalked, totals.ownersAgreed, totals.introCompleted];
+    const columns = ["Account", callsLabel, "Dials placed", "Attempted contacts", "Owners talked to", "Owners agreed to intro call", "Intro calls completed (confirmed leads)"];
+    const dataRows = rows.map((r) => [r.name, r.callsMade, r.dialsPlaced, r.attemptedContacts, r.ownersTalked, r.ownersAgreed, r.introCompleted]);
+    const totalsRow = ["Totals", totals.callsMade, totals.dialsPlaced, totals.attemptedContacts, totals.ownersTalked, totals.ownersAgreed, totals.introCompleted];
     lastTableData = { columns, rows: [totalsRow, ...dataRows] };
 
     const bodyHTML = dataRows.map((r) => `<tr>${r.map((c) => `<td>${escapeHtml(String(c))}</td>`).join("")}</tr>`).join("");
