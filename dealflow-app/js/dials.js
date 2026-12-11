@@ -22,9 +22,13 @@ import { getDealSide, wireDealSideToggle } from "./dealSide.js";
 import { getVisibleAccountIds, setVisibleAccountIds, wireAccountsVisiblePopup, initDefaultToSelf } from "./accountsVisible.js";
 import { wireNotificationsToggle } from "./notifications.js";
 import { createImportWizard } from "./importWizard.js";
-import { startCall, isCallActive, primeAudio } from "./callSession.js";
+import { startCall, isCallActive, isCallAnswered, hangupActiveCall, primeAudio } from "./callSession.js";
 import { callBlocked } from "./testCallGuard.js";
-import { wireAutodialToggle, wireProfileToggle } from "./autodial.js";
+import { toE164 } from "./phoneUtil.js";
+import { wireDialerToggles, wireProfileToggle } from "./autodial.js";
+import { looksLikeVoicemail } from "./voicemail.js";
+import { startBeepWatch } from "./beepDetect.js";
+import { primeSounds, softTick, pickupChime } from "./dialerSounds.js";
 import { cacheGet, cacheSet, isNetworkError, showOfflineNotice, hideOfflineNotice, withNetworkRetry } from "./offlineCache.js";
 import { timeOptionsHTML, timezoneOptionsHTML, defaultTimezone, zonedTimeToUtcIso } from "./eventTime.js";
 import { skeletonListHtml, skeletonSheetHtml } from "./placeholders.js";
@@ -199,6 +203,8 @@ const els = {
   notificationsLabel: document.getElementById("notificationsLabel"),
   autodialRow: document.getElementById("autodialRow"),
   autodialToggle: document.getElementById("autodialToggle"),
+  powerdialerRow: document.getElementById("powerdialerRow"),
+  powerdialerToggle: document.getElementById("powerdialerToggle"),
   transcriptCallingRow: document.getElementById("transcriptCallingRow"),
   transcriptCallingToggle: document.getElementById("transcriptCallingToggle"),
   callRecordingRow: document.getElementById("callRecordingRow"),
@@ -367,7 +373,7 @@ if (isAdmin || isTeamLead) els.addTabBtn.classList.remove("hidden");
 // unlike Import/Transfer/Accounts visible above which stay admin/team-lead
 // only.
 wireNotificationsToggle(els.menuNotificationsBtn, els.notificationsLabel, profile);
-wireAutodialToggle(els.autodialRow, els.autodialToggle, profile);
+wireDialerToggles({ autoRow: els.autodialRow, autoSwitch: els.autodialToggle, powerRow: els.powerdialerRow, powerSwitch: els.powerdialerToggle, profile, onChange: () => { if (!profile.powerdialer_enabled) stopPower(); renderPowerIdle(); } });
 wireProfileToggle(els.transcriptCallingRow, els.transcriptCallingToggle, profile, "transcript_calling_enabled", true);
 // Two recording choices that exclude each other: accepted intro calls only (default) or all calls. Tapping the one that is on turns recording off.
 (function wireRecordingChoice() {
@@ -621,6 +627,32 @@ async function autoMarkContacted(dial, method) {
 // has really taken over, which shows up as this page going into the background. (Cancelling the prompt
 // leaves the page in front, so nothing is recorded; a pending tap expires after 45 s.)
 let pendingNative = null;
+
+// The last company actually called whose outcome nobody has picked yet. Until one is picked, its card can't be closed or left and
+// no other company can be called (calling the same one again is fine), so every call ends up counted. A reload forgets it; the call
+// sheet's "No outcome logged" group still shows those companies.
+let unlogged = null;
+const markUnlogged = (dial) => { unlogged = { id: dial.id, name: dial.company_name || dial.full_name || "the last company" }; };
+const cardOpenOn = (id) => currentDial?.id === id && !els.dialModalBackdrop.classList.contains("hidden");
+function openUnlogged() {
+  if (!unlogged) return;
+  if (cardOpenOn(unlogged.id)) return askForOutcome();
+  const set = visibleDials(), idx = set.findIndex((x) => x.id === unlogged.id);
+  const d = idx >= 0 ? null : dials.find((x) => x.id === unlogged.id) || home?.dialById?.(unlogged.id);
+  if (idx >= 0) openCardFrom(set, idx); else if (d) openCardFrom([d], 0); else { unlogged = null; return; }
+  askForOutcome();
+}
+const owesHere = () => !!unlogged && unlogged.id === currentDial?.id && dialMode === "view" && !isCallActive() && !(power.running && power.current === unlogged.id);
+function askForOutcome() {
+  els.dialModalError.textContent = "Pick how the call went (the status button at the top) before you leave this company.";
+  els.dialModalError.classList.remove("hidden");
+}
+// true = the caller must log the last call first (and has been told so)
+function outcomeOwed(nextDialId) {
+  if (!unlogged || unlogged.id === nextDialId || isCallActive() || power.running) return false; // the Powerdialer waits for outcomes itself
+  showNotice(`Log how the call to ${unlogged.name} went first, so it is counted.`, { title: "Pick an outcome", actionLabel: `Open ${unlogged.name}`, onAction: openUnlogged });
+  return true;
+}
 async function dialViaPhone(dial, method, phone) {
   if (await callBlocked(phone)) return;
   countCallTry(dial, phone, method);
@@ -634,7 +666,7 @@ async function commitPendingNative() {
   p.busy = true;
   const ok = await autoMarkContacted(p.dial, p.method);
   p.busy = false;
-  if (ok && pendingNative === p) pendingNative = null;
+  if (ok && pendingNative === p) { pendingNative = null; markUnlogged(p.dial); }
 }
 document.addEventListener("visibilitychange", () => {
   if (!pendingNative) return;
@@ -651,47 +683,84 @@ function countCallTry(dial, phone, method) {
     ? { ...autoCall, attempt: autoCall.attempt + 1 } : { dialId: dial.id, method, phone, attempt: 1 };
 }
 function placeCall(dial, phone, method) {
+  if (outcomeOwed(dial.id)) return false;
+  noteRunStart(dial);
   // "Transcript calling" off (Dials > Advanced): plain calling through the phone's own dialer, no in-app call.
   if (profile.transcript_calling_enabled === false) {
     dialViaPhone(dial, method, phone);
-    return;
+    return true;
   }
   startCall({
     dial, phone, method, profile,
-    onDialed: () => { countCallTry(dial, phone, method); return autoMarkContacted(dial, method); },
+    onDialed: () => { countCallTry(dial, phone, method); markUnlogged(dial); return autoMarkContacted(dial, method); },
+    needsOutcome: () => unlogged?.id === dial.id,
     onSummary: () => { if (currentDial?.id === dial.id) loadDialTranscript(); },
     onRecordingSaved: () => { if (currentDial?.id === dial.id) loadDialTranscript(); },
-    fallbackTel: (num) => dialViaPhone(dial, method, num),
+    // The phone's own dialer takes over when the in-app call can't start (blocked microphone, no line). A powerdialer run can't
+    // continue that way, so it stops and says why instead of opening the phone's dialer call after call.
+    fallbackTel: (num, why) => {
+      // This one number can't be placed in-app (not a US number, state and area code unknown): skip the company, keep the run going.
+      if (power.running && power.current === dial.id && why === "number") {
+        power.settled = true; clearTimeout(power.watch); clearTimeout(power.ringTimer);
+        showToast("Skipped " + (dial.full_name || "a company") + ": that number can't be dialed in the app.");
+        powerAdvance(300); return;
+      }
+      if (power.running) { stopPower("Powerdialer stopped: in-app calling isn't available right now. Nothing was dialed on your phone."); return; }
+      dialViaPhone(dial, method, num);
+    },
+    onAnswered: (info) => powerAnswered(dial, info),
+    onRinging: () => powerRinging(dial),
+    onLine: (l, interim) => powerHeard(dial, l, interim),
+    quietRinging: power.running && power.current === dial.id, // Powerdialer: the carrier's ringing is muted until someone picks up
+    onEnded: ({ answered, seconds }) => { if (answered) powerCallOver(dial, { seconds }); },
+    // A number that never rang (refused / invalid) is logged "Unable to contact" and the Powerdialer moves on, with no pop-up. A problem on
+    // our side (microphone, calling service) still stops the run, since every company would fail the same way.
+    onFailed: (info) => {
+      if (!(power.running && power.current === dial.id)) return false;
+      if (info?.reason === "not_connected") { powerUnable(dial); return true; }
+      stopPower(info?.reason === "mic" ? undefined : "Powerdialer stopped: the call didn't connect.");
+      return false;
+    },
     // After hangup: one-tap outcome (the DB links it to this call) and straight on to the next company.
     // Same outcomes, labels and follow-ups as the card (callback time picker, intro booking), so there is one flow, not two.
     outcomes: OUTCOME_CHIPS,
     onOutcome: async (status) => {
-      if (!(currentDial?.id === dial.id && dialMode === "view")) return false;
+      if (currentDial?.id === dial.id && dialMode !== "view") return false; // mid-edit on this card: save from the card
+      if (!cardOpenOn(dial.id)) { const set = visibleDials(), i = set.findIndex((x) => x.id === dial.id); if (i >= 0) openCardFrom(set, i); else openCardFrom([dial], 0); }
       if (status === "intro_call_scheduled" && dial.contact_status !== "intro_call_scheduled" && introInfoMissing(dial)) return false;
       introRevert = status === "intro_call_scheduled" && dial.contact_status !== "intro_call_scheduled" ? snapIntro(dial) : null;
       const isCallback = !!OUTCOMES.find((o) => o.status === status)?.callback;
       const target = autodialTarget(status); // decided before the save, so the right "next" company is used
-      if (target) primeAudio();
+      const inPower = power.running && power.current === dial.id;
+      if (target || inPower) primeAudio();
       const saved = !!(await updateDialStatus(status));
       if (!saved) return false;
-      if (status === "intro_call_scheduled") handleScheduleIntroCallFromDial(dial);
-      else if (isCallback) openCallbackModal(dial, target ? { after: () => runAutodial(target) } : {}); // the callback time is picked first
+      if (status === "intro_call_scheduled") { handleScheduleIntroCallFromDial(dial); if (inPower) powerGotOutcome(dial, status); }
+      else if (isCallback) openCallbackModal(dial, inPower ? { after: () => powerGotOutcome(dial, status) } : target ? { after: () => runAutodial(target) } : {}); // the callback time is picked first
+      else if (inPower) powerGotOutcome(dial, status);
       else if (target) setTimeout(() => runAutodial(target), 0);
       return true;
     },
-    // Autodial on: a call nobody picked up is logged as "No answer" by itself, then Autodial carries on (a mobile is rung a
-    // second time first). A voicemail greeting counts as answered, so those still wait for the caller to pick the outcome.
-    onNoAnswer: () => {
-      if (!profile.autodial_enabled) return;
-      setTimeout(async () => {
-        if (!(currentDial?.id === dial.id && dialMode === "view") || isCallActive()) return; // the caller already moved on
-        const target = autodialTarget("no_response");
-        if (!(await updateDialStatus("no_response"))) return; // error is shown on the card; the caller picks it by hand
-        showToast("No answer. Marked as No answer.");
-        if (target) runAutodial(target);
-      }, 1500);
+    // Powerdialer: it rings twice and logs "No answer" itself. Otherwise a call nobody picked up is logged as "No answer" by itself
+    // (only over Not contacted / No answer: a callback or any other status the caller set stays, and they pick the outcome), and
+    // Autodial, if on, carries on. A voicemail greeting counts as answered, so those wait for the caller, with "No answer" suggested.
+    onNoAnswer: async () => {
+      if (power.running && power.current === dial.id) { powerNoAnswer(dial); return false; }
+      const st = (currentDial?.id === dial.id ? currentDial : dial).contact_status || "uncontacted";
+      if (!["uncontacted", "no_response"].includes(st)) return false;
+      const onCard = currentDial?.id === dial.id && dialMode === "view";
+      const target = onCard && profile.autodial_enabled ? autodialTarget("no_response") : null;
+      const secondTry = autoCall?.dialId === dial.id && autoCall.attempt >= 2; // rung twice: off the call lists
+      const saved = onCard ? await updateDialStatus("no_response", { closeAllCallTasks: secondTry }) : await setStatusQuietly(dial, "no_response", { closeAllCallTasks: secondTry });
+      if (!saved) return false; // the error is shown; the caller picks it by hand
+      showToast("No answer. Marked as No answer.");
+      if (target) setTimeout(() => { if (!isCallActive() && currentDial?.id === dial.id) runAutodial(target); }, 1500);
+      return true;
     },
-    onNext: () => { const t = nextCompanyTarget(); if (t?.dial) { primeAudio(); runAutodial(t); } else showNotice("Nothing more is due. Check Callbacks, or pick another list.", { title: "Next company" }); },
+    onNext: () => {
+      if (power.running) { primeAudio(); powerSkip(); return; } // the powerdialer applies its two-calls rule, then carries on
+      const t = nextCompanyTarget(); if (t?.dial) { primeAudio(); runAutodial(t); } else showNotice("Nothing more is due. Check Callbacks, or pick another list.", { title: "Next company" });
+    },
   });
 }
 document.addEventListener(
@@ -702,8 +771,8 @@ document.addEventListener(
     e.preventDefault();
     e.stopPropagation();
     const dial = dials.find((d) => d.id === btn.dataset.dialId) || (currentDial?.id === btn.dataset.dialId ? currentDial : null) || home?.dialById?.(btn.dataset.dialId);
-    if (dial) placeCall(dial, btn.dataset.tel, btn.dataset.method || "mobile");
-    if (btn.closest(".dh-row") && home?.openCall) setTimeout(() => home.openCall(btn.dataset.dialId), 400); // call sheet: open the card to log the outcome
+    const placed = dial ? placeCall(dial, btn.dataset.tel, btn.dataset.method || "mobile") : false;
+    if (placed !== false && btn.closest(".dh-row") && home?.openCall) setTimeout(() => home.openCall(btn.dataset.dialId), 400); // call sheet: open the card to log the outcome
   },
   true
 );
@@ -888,9 +957,9 @@ function filteredLists() {
     .sort((a, b) => a.sort_order - b.sort_order || new Date(a.created_at) - new Date(b.created_at));
 }
 
-// On a computer the tab row would be a wall of tabs, so only the most recently created ones show (plus whichever
-// tab is open) with a "More tabs" button at the end to reveal the rest. Phones keep every tab (their row scrolls).
-const TAB_LIMIT = 12;
+// Every tab shows on a computer too (the row wraps onto more lines). It used to cap the row at the 12 newest tabs with a
+// "More tabs" button, so older tabs were missing on a computer while a phone showed them all. Set a number here to cap it again.
+const TAB_LIMIT = Infinity;
 let showAllTabs = false;
 // On a computer the row is always newest -> oldest (by when each tab was created), so the most recent tabs sit at
 // the front and are always the ones visible; there is no manual reordering there.
@@ -2408,7 +2477,10 @@ function searchTabName(d) {
 // switch to the plain list of every company from the page menu, and Search / Select mode always use the plain list.
 let home = null;
 let showAll = false;
-const sheetMode = () => !showAll && !dialSearchQuery.trim() && !selectMode;
+// The Dials page is one plain alphabetical sheet (no grouped lists). Every row carries a TAG for where it is in the sequence, and the sheet is
+// ordered by tag (Overdue, Call today, Call whenever, Intro call, Callback, No need to call, Calls complete), then by owner name.
+// js/dialsHome.js still loads the follow-up tasks and works the tag out (home.tagFor); it no longer draws the grouped call sheet.
+const sheetMode = () => false;
 // Open a company's card from a list that is not the one on screen (Follow up now rows): prev/next stay within that set.
 function openCardFrom(set, index) {
   if (index < 0 || !set[index]) return;
@@ -2468,10 +2540,17 @@ function searchPhoneDigits(q) {
   return n.length >= 3 ? n : "";
 }
 
+const byOwnerName = (a, b) => (a.full_name || "").localeCompare(b.full_name || "", undefined, { sensitivity: "base" });
+// Tag order first, then alphabetical by owner name inside each tag.
+function sortByTag(list) {
+  if (!home?.tagFor) return list;
+  const rank = new Map(list.map((d) => [d.id, home.tagFor(d).rank]));
+  return list.slice().sort((a, b) => rank.get(a.id) - rank.get(b.id) || byOwnerName(a, b));
+}
 function visibleDials() {
   const q = dialSearchQuery.trim().toLowerCase();
   const qd = searchPhoneDigits(q);
-  return dials.filter(
+  return sortByTag(dials.filter(
     (d) =>
       !hiddenStatuses.has(d.contact_status || "uncontacted") &&
       (!q ||
@@ -2481,7 +2560,12 @@ function visibleDials() {
         (d.mobile_phone || "").toLowerCase().includes(q) ||
         (d.company_phone || "").toLowerCase().includes(q) ||
         (qd && (phoneDigits(d.mobile_phone).includes(qd) || phoneDigits(d.company_phone).includes(qd))))
-  );
+  ));
+}
+// The small tag on each row: where this company is in the sequence.
+function tagPillHTML(d) {
+  const t = home?.tagFor?.(d);
+  return t ? `<span class="dial-tag dial-tag-${t.key}">${escapeHtml(t.label)}${t.sub ? ` &middot; ${escapeHtml(t.sub)}` : ""}</span>` : "";
 }
 
 // Updates the small "X prospects displayed" text next to the Dials heading —
@@ -2495,10 +2579,11 @@ function updateProspectCount(count) {
     els.dialsProspectCount.textContent = `${n} prospect${n === 1 ? "" : "s"} selected`;
     return;
   }
-  els.dialsProspectCount.textContent = "";
+  els.dialsProspectCount.textContent = count > 0 ? `${count} dial${count === 1 ? "" : "s"}` : "";
 }
 
 function renderDialsTable() {
+  home?.renderScope?.(); // the header warning: follow-ups due on your other tabs
   const sc = document.getElementById("dialsSearchCount");
   if (sc) { const q = dialSearchQuery.trim(); sc.classList.toggle("hidden", !q); if (q) { const n = visibleDials().length; sc.textContent = n === 1 ? "1 match" : `${n} matches`; } }
   if (dialsLoadFailed && currentListId) { els.dialsTableWrap.innerHTML = loadFailedHTML(); updateProspectCount(0); return; }
@@ -2556,7 +2641,7 @@ function renderDialsTable() {
             (d, i) => `
           <tr class="clickable-row" role="button" tabindex="0" data-index="${i}" style="background:${statusInfo(d.contact_status).bg};">
             ${selectMode ? `<td>${selectCircleHTML(d)}</td>` : ""}
-            <td data-label="Name">${escapeHtml(dialDisplayName(d))}${showAll ? seqBadgeHTML(d) : ""}</td>
+            <td data-label="Name">${escapeHtml(dialDisplayName(d))} ${tagPillHTML(d)}</td>
             <td class="muted" data-label="Company">${escapeHtml(d.company_name || "—")}${searchPoolActive ? ` <span class="search-tab-tag">${escapeHtml(searchTabName(d))}</span>` : ""}</td>
             <td class="muted" data-label="Location">${escapeHtml(dialLocation(d))}</td>
             <td class="muted" data-label="Phone">${escapeHtml(d.mobile_phone || d.company_phone || "—")}</td>
@@ -2577,8 +2662,9 @@ function renderDialsTable() {
           (d, i) => `
         <div class="mobile-card clickable-row" role="button" tabindex="0" data-index="${i}" style="background:${statusInfo(d.contact_status).bg}; border-color:${statusInfo(d.contact_status).border};">
           <div class="mc-main">
-            <div class="mc-name">${escapeHtml(dialDisplayName(d))}${showAll ? seqBadgeHTML(d) : ""}</div>
+            <div class="mc-name mc-name-tag"><span class="mc-name-text">${escapeHtml(dialDisplayName(d))}</span>${tagPillHTML(d)}</div>
             <div class="mc-sub">${escapeHtml(dialCompanyAndLocation(d))}${searchPoolActive ? ` <span class="search-tab-tag">${escapeHtml(searchTabName(d))}</span>` : ""}</div>
+            <div class="dial-tag-row"></div>
           </div>
           ${
             selectMode
@@ -2631,6 +2717,28 @@ function renderDialsTable() {
   if (selectMode) {
     els.selectAllBtn.classList.toggle("active", visible.every((d) => selectedDialIds.has(d.id)));
   }
+  layoutTagPills();
+  syncPowerIdleHeight();
+}
+// A phone card's tag sits right after the owner's name. When it does not fit there (for example "Calls complete . Unable to contact"), it drops to
+// the bottom line, starting at the same left edge as the name and company.
+function layoutTagPills() {
+  const root = els.dialsTableWrap;
+  root.querySelectorAll(".mobile-card").forEach((card) => {
+    const main = card.querySelector(".mc-main"), top = card.querySelector(".mc-name"), tag = card.querySelector(".dial-tag"), bottom = card.querySelector(".dial-tag-row");
+    const text = top?.querySelector(".mc-name-text");
+    if (!main || !tag || !bottom || !text) return;
+    top.appendChild(tag); // try beside the name first
+    if (main.clientWidth && text.scrollWidth + tag.offsetWidth + 8 > main.clientWidth) bottom.appendChild(tag);
+  });
+}
+{ let t = 0; window.addEventListener("resize", () => { clearTimeout(t); t = setTimeout(() => { layoutTagPills(); syncPowerIdleHeight(); }, 120); }); }
+// The Powerdialer bar above the list is exactly as tall as a tab.
+function syncPowerIdleHeight() {
+  try { // (the bar is declared further down the file: a render before that point just skips this)
+    const tab = document.querySelector(".dial-tab");
+    if (powerIdleEl && tab && tab.offsetHeight) powerIdleEl.style.height = tab.offsetHeight + "px";
+  } catch { /* not ready yet */ }
 }
 
 // ---------------------------------------------------------------------------
@@ -2872,6 +2980,7 @@ function renderDialModal() {
       <div class="dial-modal-header-main">
         <h2>${escapeHtml(isCreate ? "New dial" : dialDisplayName(currentDial))}</h2>
         ${subtitleHTML ? `<div class="dial-modal-subtitle">${subtitleHTML}</div>` : ""}
+        ${isViewingExisting && profile.powerdialer_enabled && !power.running && powerOk(currentDial) ? `<div class="dial-power-row"><button type="button" class="dial-power-btn" id="powerFromHereBtn">&#9654; Powerdialer from here</button></div>` : ""}
         ${isViewingExisting ? seqPanelHTML(currentDial) : ""}
       </div>
       <div class="dial-modal-header-right">
@@ -2919,6 +3028,11 @@ function renderDialModal() {
     </div>
   `;
   document.getElementById("dialModalClose").addEventListener("click", closeDialModal);
+  document.getElementById("powerFromHereBtn")?.addEventListener("click", async () => {
+    const d = currentDial;
+    await closeDialModal();
+    startPower(d);
+  });
   if (isViewingExisting) {
     wireSeqPanel(currentDial, (d) => {
       const i = dials.findIndex((x) => x.id === d.id);
@@ -2964,7 +3078,8 @@ function renderDialModal() {
           els.dialModalError.classList.remove("hidden");
           return;
         }
-        if (target) runAutodial(target);
+        if (power.running && power.current === currentDial.id) powerGotOutcome(currentDial, value);
+        else if (target) runAutodial(target);
       });
     });
   }
@@ -3068,7 +3183,23 @@ async function handleEditDialSave() {
 // immediately, same pattern as the Call notes autosave. Changing this no
 // longer affects the weekly call count — that's the separate per-contact-
 // method check circles (see autoMarkContacted).
-async function updateDialStatus(newStatus) {
+// Closes the open call task(s) for a company with the outcome of the call. Normally that is the one task this call was for. After a
+// company has been rung twice with no answer, `all` closes EVERY due call task for it: a 3-step call follow-up can have up to three
+// due at once (one overdue, two today), and closing only one left the company on the Overdue / Call Today lists. Returns the ids closed.
+async function closeCallTasks(dialId, newStatus, { all = false } = {}) {
+  if (newStatus === "uncontacted" || !home) return [];
+  const list = all ? home.callTasksFor(dialId) : [home.callTaskFor(dialId)].filter(Boolean);
+  const outcome = { no_response: "no_answer", unable_to_contact: "no_answer", busy_callback: "busy_callback", callback_interested: "talked_callback", not_interested: "not_interested", intro_call_scheduled: "intro_booked" }[newStatus] || newStatus;
+  const closed = [];
+  // Done BEFORE the status update: a final status stops the sequence, which would cancel the task before its outcome was recorded.
+  for (const t of list) {
+    const { error } = await supabase.rpc("complete_sequence_task", { p_task_id: t.id, p_outcome: outcome, p_note: null, p_skip: false });
+    if (error) { console.error("complete_sequence_task failed", error); showToast("The follow-up task could not be closed. Refresh and check the task list.", "bad"); }
+    else { home.taskDone(t.id); closed.push(t.id); }
+  }
+  return closed;
+}
+async function updateDialStatus(newStatus, opts = {}) {
   // Flush any pending call-notes edit FIRST and wait for it to finish before
   // touching contact_status or re-rendering — without this await, the notes
   // save (started on the textarea's blur when this button was clicked) and
@@ -3113,13 +3244,7 @@ async function updateDialStatus(newStatus) {
   const wasAlreadyIntroScheduled = currentDial.contact_status === "intro_call_scheduled";
   // A pending call task for this company is finished by the outcome. Done BEFORE the status update: a final status stops the
   // sequence, which would cancel the task before its outcome was recorded.
-  const pendingTask = newStatus !== "uncontacted" ? home?.callTaskFor(currentDial.id) : null;
-  let taskClosed = null;
-  if (pendingTask) {
-    const outcome = { no_response: "no_answer", unable_to_contact: "no_answer", busy_callback: "busy_callback", callback_interested: "talked_callback", not_interested: "not_interested", intro_call_scheduled: "intro_booked" }[newStatus] || newStatus;
-    const { error: taskErr } = await supabase.rpc("complete_sequence_task", { p_task_id: pendingTask.id, p_outcome: outcome, p_note: null, p_skip: false });
-    if (taskErr) { console.error("complete_sequence_task failed", taskErr); showToast("The follow-up task could not be closed. Refresh and check the task list.", "bad"); } else { home.taskDone(pendingTask.id); taskClosed = pendingTask.id; }
-  }
+  const taskClosed = await closeCallTasks(currentDial.id, newStatus, { all: opts.closeAllCallTasks === true });
   const data = { contact_status: newStatus };
   // The weekly survey's "Owners talked to" counts dials by called_today_date: stamp it when the outcome means an owner was reached
   // (also set by the dials_called_today trigger, 20261126b_called_today.sql).
@@ -3129,7 +3254,7 @@ async function updateDialStatus(newStatus) {
   const { data: savedRows, error } = await supabase.from("dials").update(data).eq("id", currentDial.id).select("callback_at, callback_user_id, callback_defaulted");
   if (error) {
     // The task was closed just before the status update; if the update failed, put the task back so the call isn't lost.
-    if (taskClosed) { await supabase.rpc("reopen_sequence_task", { p_task_id: taskClosed }); home?.refreshFollowups(); }
+    if (taskClosed.length) { for (const id of taskClosed) await supabase.rpc("reopen_sequence_task", { p_task_id: id }); home?.refreshFollowups(); }
     return showError(els.dialModalError, error);
   }
   if (savedRows?.[0]) Object.assign(data, savedRows[0]);
@@ -3166,10 +3291,12 @@ async function updateDialStatus(newStatus) {
   const { error: syncErr } = await supabase.rpc("sync_latest_call_status", { p_dial_id: currentDial.id, p_status: newStatus });
   if (syncErr) { console.error("sync_latest_call_status failed", syncErr); showToast("The outcome was saved, but the call log did not update. Reports may be off until you retry.", "bad"); }
 
+  if (unlogged?.id === currentDial.id) unlogged = null;
   renderDialModal();
   renderDialsTable();
   return true;
 }
+
 
 // ---------------------------------------------------------------------------
 // Autodial (setting in Dials > Advanced, js/autodial.js). The moment an outcome is chosen it:
@@ -3197,18 +3324,39 @@ function autodialTarget(newStatus) {
   return nextCallTarget(currentDial.id);
 }
 
-// The next company to call, skipping `skipId` (the one just finished).
-function nextCallTarget(skipId) {
-  if (home && sheetMode()) {
-    const x = home.callQueue().find((q) => q.d.id !== skipId && sequenceNumber(q.d, q.kind));
-    return x ? { dial: x.d, number: sequenceNumber(x.d, x.kind), attempt: 1 } : { none: true };
+// Where Autodial / Powerdialer carry on from. The order is remembered when a run starts, because the company you just finished
+// usually drops out of the call queue the moment its outcome is saved, which used to send the next call back to the top of
+// the list. Starting a call on any company (tap its call icon, or "Powerdialer from here") makes that the starting point:
+// the run then works DOWN from there, and only wraps back to the top for what is still due and not yet called.
+let runOrder = null; // { ids: [company ids in the order shown on screen], visited: Set of ids already called in this run }
+function liveCallQueue() {
+  // Only the first three tags (Overdue, Call today, Call whenever), in the order shown on the sheet. "No need to call" (called already,
+  // next round not due yet) and "Calls complete" are never dialed, so nobody is rung four times in a day.
+  const dueBy = Date.now() + 5 * 60 * 1000, out = [];
+  for (const d of visibleDials()) {
+    const t = home?.tagFor?.(d);
+    if (t ? t.rank > 3 || !t.callable : (d.contact_status || "uncontacted") !== "uncontacted") continue;
+    if (t?.cb && t.cb > dueBy) continue; // a callback later today waits until it is due (5-minute grace)
+    if (!d.mobile_phone && !d.company_phone) continue;
+    out.push({ d, kind: t?.callKind || "call" });
   }
-  // "Show all companies" view (leads/admins): the next uncontacted company below this one, wrapping around.
-  const list = visibleDials();
-  const i = list.findIndex((d) => d.id === skipId);
-  const after = i >= 0 ? [...list.slice(i + 1), ...list.slice(0, i)] : list;
-  const next = after.find((d) => d.id !== skipId && (d.contact_status || "uncontacted") === "uncontacted" && (d.mobile_phone || d.company_phone));
-  return next ? { dial: next, number: sequenceNumber(next, "call"), attempt: 1 } : { none: true };
+  return out;
+}
+function noteRunStart(dial) {
+  if (power.running) return; // the powerdialer keeps its own place in the same order
+  if (runOrder?.ids.includes(dial.id)) { runOrder.visited.add(dial.id); return; } // carrying on in the run we are in
+  runOrder = { ids: visibleDials().map((d) => d.id), visited: new Set([dial.id]) }; // a new starting point
+}
+
+// The next company to call after `skipId` (the one just finished).
+function nextCallTarget(skipId) {
+  const live = liveCallQueue().filter((x) => x.d.id !== skipId && sequenceNumber(x.d, x.kind));
+  const fresh = live.filter((x) => !runOrder?.visited.has(x.d.id));
+  const byId = new Map(fresh.map((x) => [x.d.id, x]));
+  const ids = runOrder?.ids || [], at = ids.indexOf(skipId);
+  const below = at >= 0 ? ids.slice(at + 1).map((id) => byId.get(id)).find(Boolean) : null;
+  const pick = below || fresh[0] || (!runOrder ? live[0] : null); // below the one just called, else back to the top of what is still due
+  return pick ? { dial: pick.d, number: sequenceNumber(pick.d, pick.kind), attempt: 1 } : { none: true };
 }
 
 // "Next company" in the call bar: same order and same numbers, whether or not Autodial is on.
@@ -3222,17 +3370,329 @@ function runAutodial(target) {
     return;
   }
   const d = target.dial, num = target.number || sequenceNumber(d, home?.callTaskFor(d.id)?.kind);
-  if (!num) return;
+  if (!num || outcomeOwed(d.id)) return;
   const set = visibleDials(), idx = set.findIndex((x) => x.id === d.id);
   if (idx >= 0) openCardFrom(set, idx); else openCardFrom([d], 0); // a follow-up from another tab is not in this list's array
   if (target.attempt === 2) showToast("No answer. Calling the mobile a second time.");
   placeCall(d, num.phone, num.method);
 }
 
+// ---------------------------------------------------------------------------
+// Powerdialer (setting in Dials > Advanced; profiles.powerdialer_enabled; exclusive with Autodial). Press Start (or "Powerdialer
+// from here" on any company) and it rings each owner's MOBILE down the list on its own, one after another, until you press Stop:
+//  - it only calls WHITE (not called yet) and ORANGE (no response) companies, i.e. ones where no owner has been reached: the due and
+//    not-called-yet lists first, then the No Response list at the bottom of the sheet;
+//  - each mobile is rung TWICE in a row; if nobody picks up either time it is logged "No answer" (which also closes its overdue
+//    call tasks, so it comes off the Overdue / Call Today lists) and the next mobile is rung, with no card opening;
+//  - the ringing itself is silent (a barely audible tick every few seconds), and a line that rings 20 seconds without an answer is hung
+//    up before it rolls into voicemail; if a voicemail greeting does start, it is heard on the live transcript and hung up on at once
+//    (it then gets its second call like any company). Where calls are not transcribed (two-party-consent states) the voicemail BEEP is
+//    listened for instead (js/beepDetect.js, a local pitch check, nothing is recorded) with the same result;
+//  - someone picks up: a chime plays, the company's card opens and the dialer waits; once the call is over AND you have picked an outcome
+//    the next call starts by itself (a callback time is asked for first; an accepted intro call pauses it for the booking);
+//  - Stop never cuts off a conversation: a call still ringing is cancelled, one that was answered carries on.
+// Companies with no mobile number are skipped (it only dials mobiles). It needs in-app calling, since the phone's own dialer
+// can't be driven from here, so it stops with a message when the app can't place the call.
+// ---------------------------------------------------------------------------
+const RING_LIMIT_MS = 30000, VOICEMAIL_WINDOW_MS = 25000, VOICEMAIL_LISTEN_MS = 1800;
+const power = { running: false, current: null, cursor: null, attempt: 1, beepStop: null, revealed: false, answeredAt: 0, heard: "", voicemail: false, ringTimer: null, openTimer: null, tickTimer: null, wake: null, called: 0, answered: 0, talking: false, callOver: false, gotOutcome: false, settled: false, paused: false, timer: null, watch: null };
+let powerBarEl = null, powerIdleEl = null;
+
+// White (not called yet) or orange (no response) with a mobile: nobody has reached the owner. Callbacks, interested, not interested and
+// accepted dials are never picked.
+const POWER_STATUSES = ["uncontacted", "no_response"];
+// The first number in the mobile field that can really be dialed in-app (a US number). A field holding two numbers ("A / B"), an
+// extension, or a foreign / mistyped number used to stop the whole run with "in-app calling isn't available"; now such a company is
+// dialed on its first usable number, or skipped when it has none.
+function powerPhone(d) {
+  for (const part of String(d?.mobile_phone || "").split(/[\/;,|\n]|\bor\b|\bext\b\.?|\bx\d/i)) if (toE164(part)) return part.trim();
+  return null;
+}
+const powerCanCall = (d) => !!powerPhone(d) && POWER_STATUSES.includes(d.contact_status || "uncontacted");
+// ...and only from the top three tags: a company that was already rung twice (No need to call) or is complete is never picked.
+const powerOk = (d) => powerCanCall(d) && !(home?.tagFor && [0, 4, 5, 6, 7].includes(home.tagFor(d).rank)); // never a call still waiting for its outcome
+
+function powerNextDial(afterId) {
+  const live = liveCallQueue().filter((x) => powerCanCall(x.d) && !runOrder.visited.has(x.d.id));
+  if (!live.length) return null;
+  const byId = new Map(live.map((x) => [x.d.id, x.d]));
+  const ids = runOrder.ids, at = afterId ? ids.indexOf(afterId) : -1;
+  const below = ids.slice(at + 1).find((id) => byId.has(id));
+  return below ? byId.get(below) : live[0].d; // below the starting point first, then back to the top for what is still due
+}
+
+function startPower(from) {
+  if (power.running || profile.powerdialer_enabled !== true) return;
+  if (profile.transcript_calling_enabled === false) {
+    showNotice("Powerdialer places its calls through the app (your company number). Turn \"Transcript calling\" on in Advanced settings first.", { title: "Powerdialer" });
+    return;
+  }
+  if (isCallActive()) { showNotice("Hang up your current call first.", { title: "Powerdialer" }); return; }
+  primeAudio(); primeSounds(); // unlock call audio and the powerdialer's sounds inside this tap
+  runOrder = { ids: visibleDials().map((d) => d.id), visited: new Set() };
+  Object.assign(power, { running: true, current: null, cursor: from?.id || null, called: 0, answered: 0, talking: false, callOver: false, gotOutcome: false, settled: false, paused: false });
+  const first = from && powerOk(from) ? from : powerNextDial(from?.id || null);
+  if (!first) { power.running = false; showNotice("No company with a mobile number is due on this list.", { title: "Powerdialer" }); return; }
+  renderPowerIdle();
+  clearInterval(power.tickTimer);
+  power.tickTimer = setInterval(() => { if (power.running && isCallActive() && !isCallAnswered()) softTick(); }, 6000); // quiet proof that it is still dialing
+  try { navigator.wakeLock?.request("screen").then((w) => { power.wake = w; }).catch(() => {}); } catch { /* not supported */ } // keep a phone awake while it runs
+  powerDial(first);
+}
+
+function powerDial(dial, attempt = 1) {
+  if (!power.running) return;
+  if (isCallActive()) { clearTimeout(power.timer); power.timer = setTimeout(() => powerDial(dial, attempt), 800); return; } // the last call bar is still closing
+  clearTimeout(power.timer);
+  runOrder.visited.add(dial.id);
+  // Only White (uncontacted) or Orange (no response, try again) with a mobile: re-check the live status, since it may have changed since it was queued.
+  if (!powerCanCall(dials.find((x) => x.id === dial.id) || home?.dialById?.(dial.id) || dial)) { powerAdvance(0); return; }
+  clearTimeout(power.ringTimer); clearTimeout(power.openTimer); stopBeep();
+  Object.assign(power, { current: dial.id, cursor: dial.id, attempt, talking: false, callOver: false, gotOutcome: false, settled: false, paused: false, revealed: false, answeredAt: 0, heard: "", voicemail: false });
+  if (attempt === 1) power.called++;
+  renderPowerBar();
+  placeCall(dial, powerPhone(dial) || dial.mobile_phone, "mobile");
+  // A call that never started (no cell number on the profile, test lock, ...) gives no callback; don't sit there "calling" forever.
+  clearTimeout(power.watch);
+  power.watch = setTimeout(() => { if (power.running && power.current === dial.id && !power.settled && !isCallActive()) stopPower("Powerdialer stopped: the call couldn't start."); }, 4000);
+}
+
+// The caller moves on by hand (Dial next / Next company) without picking an outcome. Nobody was reached, so it follows the same rule as any
+// unanswered company: after the FIRST call it gets its second call; after the second it is logged "No answer" (orange, and its overdue call
+// tasks closed) and the next mobile is rung. (Before this, skipping left a company called twice still white.)
+function powerDialObj() { return power.current && (dials.find((x) => x.id === power.current) || home?.dialById?.(power.current) || (currentDial?.id === power.current ? currentDial : null)); }
+async function powerSkip() {
+  if (!power.running || isCallActive()) return;
+  clearTimeout(power.timer);
+  const dial = powerDialObj();
+  if (!dial || power.gotOutcome || power.paused) { powerAdvance(0); return; } // between calls, or an outcome/booking is already in hand
+  stopBeep(); clearTimeout(power.openTimer); clearTimeout(power.ringTimer);
+  if (currentDial?.id === dial.id && !els.dialModalBackdrop.classList.contains("hidden")) closeDialModal();
+  if (power.attempt < 2) { powerDial(dial, 2); return; }
+  power.settled = true; power.voicemail = true; // hold off every other handler while it is logged
+  await markNoAnswer(dial);
+  powerAdvance(0);
+}
+
+// After a call is dealt with: the next mobile below, after a short pause so the finished call bar can be read.
+function powerAdvance(delay = 1200) {
+  if (!power.running) return;
+  clearTimeout(power.timer);
+  Object.assign(power, { current: null, paused: false });
+  renderPowerBar();
+  power.timer = setTimeout(() => {
+    if (!power.running) return;
+    const next = powerNextDial(power.cursor);
+    if (!next) { stopPower("Powerdialer finished: no more mobile numbers are due on this list."); return; }
+    powerDial(next);
+  }, delay);
+}
+
+function powerRinging(dial) {
+  if (!power.running || power.current !== dial.id) return;
+  clearTimeout(power.ringTimer);
+  // About to roll into voicemail (most carriers pick up after roughly 25 seconds): hang up now and carry on.
+  power.ringTimer = setTimeout(() => { if (power.running && power.current === dial.id && isCallActive() && !isCallAnswered()) hangupActiveCall(); }, RING_LIMIT_MS);
+}
+function stopBeep() { try { power.beepStop?.(); } catch { /* already stopped */ } power.beepStop = null; }
+// A voicemail beep on the incoming audio (works without a transcript, e.g. in two-party-consent states): hang up and move on.
+function powerHeardBeep(dial) {
+  if (!power.running || power.current !== dial.id || power.voicemail || power.gotOutcome) return;
+  if (!power.answeredAt || Date.now() - power.answeredAt > 60000) return;
+  powerVoicemail(dial);
+}
+function powerAnswered(dial, info = {}) {
+  if (!power.running || power.current !== dial.id) return;
+  stopBeep();
+  if (info.remoteStream) power.beepStop = startBeepWatch(info.remoteStream, () => powerHeardBeep(dial));
+  power.talking = true; power.settled = true; power.answered++; power.answeredAt = Date.now(); power.heard = "";
+  clearTimeout(power.ringTimer);
+  renderPowerBar();
+  const reveal = () => {
+    if (!power.running || power.current !== dial.id || power.voicemail || !isCallActive()) return;
+    const set = visibleDials(), idx = set.findIndex((x) => x.id === dial.id);
+    if (idx >= 0) openCardFrom(set, idx); else openCardFrom([dial], 0); // someone picked up: show the company
+    power.revealed = true;
+    pickupChime();
+  };
+  // A transcribed call gets a moment for a voicemail greeting to show itself before the card opens and the chime sounds.
+  clearTimeout(power.openTimer);
+  if (info.transcribed) power.openTimer = setTimeout(reveal, VOICEMAIL_LISTEN_MS); else reveal();
+}
+// What the other side says, live. A voicemail greeting in the first seconds after "answered" is hung up on straight away.
+function powerHeard(dial, line, interim) {
+  if (!power.running || power.current !== dial.id || power.voicemail || !power.answeredAt) return;
+  if (line?.speaker === "intern" || Date.now() - power.answeredAt > VOICEMAIL_WINDOW_MS) return;
+  const text = `${power.heard} ${line?.text || ""}`;
+  if (!interim) power.heard = text.slice(-500);
+  if (looksLikeVoicemail(text)) powerVoicemail(dial);
+}
+function powerVoicemail(dial) {
+  power.voicemail = true;
+  hangupActiveCall();
+  powerNobody(dial, "Voicemail. Moving on.");
+}
+// The call ended (or was hung up) with nobody spoken to: a machine, a carrier message, or a line that dropped. Every company gets two
+// calls, so a machine on the first call is followed straight away by a second call to the same mobile (people often pick up the second
+// time); after the second one it is logged like any unanswered company and the next mobile is rung. The card is closed if it was up.
+function powerNobody(dial, toast) {
+  stopBeep();
+  power.voicemail = true; power.settled = true; power.talking = false; power.callOver = true;
+  clearTimeout(power.openTimer); clearTimeout(power.ringTimer);
+  const again = power.attempt < 2;
+  showToast(again ? toast.replace("Moving on.", "Calling once more.") : toast);
+  if (currentDial?.id === dial.id && !els.dialModalBackdrop.classList.contains("hidden")) closeDialModal();
+  if (again) {
+    renderPowerBar();
+    clearTimeout(power.timer);
+    power.timer = setTimeout(() => { if (power.running && power.current === dial.id) powerDial(dial, 2); }, 1500);
+    return;
+  }
+  setTimeout(async () => {
+    if (!power.running || power.current !== dial.id) return;
+    await markNoAnswer(dial);
+    powerAdvance(400);
+  }, 500);
+}
+function powerCallOver(dial, info = {}) {
+  stopBeep();
+  if (!power.running || power.current !== dial.id || power.voicemail) return;
+  // "Answered" by a machine that hangs up straight away ("forwarded to an automated voicemail, not accepting messages"): the line
+  // dropped before the company card was even shown, or within a few seconds. Nobody was reached, so there is no outcome to wait for.
+  if (!power.revealed || (info.seconds ?? 99) < 4) { powerNobody(dial, "Nobody picked up. Moving on."); return; }
+  power.callOver = true; power.talking = false;
+  if (power.gotOutcome && !power.paused) powerAdvance(); else renderPowerBar();
+}
+function powerGotOutcome(dial, status) {
+  if (!power.running || power.current !== dial.id) return;
+  power.gotOutcome = true; power.settled = true;
+  if (status === "intro_call_scheduled") { power.paused = true; renderPowerBar(); return; } // the booking form is open: wait for the rep
+  if (isCallActive()) { renderPowerBar(); return; } // outcome picked mid-call: carry on when the call ends
+  powerAdvance();
+}
+async function powerNoAnswer(dial) {
+  power.settled = true;
+  clearTimeout(power.ringTimer);
+  if (power.voicemail) return; // already being handled as voicemail
+  if (power.attempt < 2) { // the same mobile gets one more ring straight away before it is given up on
+    renderPowerBar();
+    clearTimeout(power.timer);
+    power.timer = setTimeout(() => { if (power.running && power.current === dial.id) powerDial(dial, 2); }, 1500);
+    return;
+  }
+  renderPowerBar();
+  setTimeout(async () => {
+    if (!power.running || power.current !== dial.id) return;
+    await markNoAnswer(dial); // two rings and nobody: "No answer"
+    powerAdvance(400);
+  }, 700);
+}
+// Logs "No answer" through the card's own save path (history, call log, reports, and it closes this company's call task, so it comes
+// off the Overdue / Due today list). Tried a few times, then saved directly, so a company that was rung twice never stays white.
+async function markNoAnswer(dial, status = "no_response") {
+  for (let i = 0; i < 3; i++) {
+    if (await setStatusQuietly(dial, status, { closeAllCallTasks: true })) return true;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  const { error } = await supabase.from("dials").update({ contact_status: status }).eq("id", dial.id);
+  if (error) { showToast("Couldn't log a call as " + (status === "unable_to_contact" ? "Unable to contact" : "No answer") + ". Check your connection.", "bad"); return false; }
+  dial.contact_status = status;
+  await closeCallTasks(dial.id, status, { all: true });
+  supabase.rpc("sync_latest_call_status", { p_dial_id: dial.id, p_status: status }).then(() => {}, () => {});
+  renderDialsTable(); home?.refreshFollowups();
+  return true;
+}
+// The call never got out (number refused / not in service): mark the company "Unable to contact" (it moves to Calls complete) and ring the next.
+async function powerUnable(dial) {
+  power.settled = true; power.voicemail = true; power.talking = false; power.callOver = true;
+  clearTimeout(power.watch); clearTimeout(power.ringTimer); clearTimeout(power.openTimer); stopBeep();
+  showToast("Couldn't connect. Marked Unable to contact. Moving on.");
+  await markNoAnswer(dial, "unable_to_contact");
+  powerAdvance(400);
+}
+// Saves an outcome on a company whose card was never opened, through the same save path as the card (history, call log,
+// reports). The card currently on screen, if any, is put back afterwards.
+async function setStatusQuietly(dial, status, opts = {}) {
+  const keep = { set: currentDialSet, index: currentDialIndex, dial: currentDial, mode: dialMode };
+  const cardOpen = !els.dialModalBackdrop.classList.contains("hidden");
+  // The notes box of whichever card was last on screen is still in the page. The normal save path first saves "notes typed but
+  // not yet saved" from that box onto the current company, so it is set aside (renamed) while this company is being saved.
+  const stale = document.getElementById("d_call_notes_live");
+  if (stale) stale.id = "d_call_notes_parked";
+  currentDialSet = [dial]; currentDialIndex = 0; currentDial = dial; dialMode = "view";
+  let ok = false;
+  try { ok = !!(await updateDialStatus(status, opts)); } catch (e) { console.error("powerdialer: could not log the outcome", e); }
+  if (keep.dial) { currentDialSet = keep.set; currentDialIndex = keep.index; currentDial = keep.dial; dialMode = keep.mode; }
+  if (cardOpen && keep.dial) renderDialModal(); // puts the card that was open back, with its own notes box
+  else document.getElementById("d_call_notes_live")?.remove(); // no card open: the box left behind belongs to this company, not the current one
+  document.getElementById("d_call_notes_parked")?.remove();
+  return ok;
+}
+
+function stopPower(msg) {
+  const was = power.running;
+  clearTimeout(power.timer); clearTimeout(power.watch); clearTimeout(power.ringTimer); clearTimeout(power.openTimer); clearInterval(power.tickTimer); stopBeep();
+  try { power.wake?.release(); } catch { /* already released */ }
+  power.wake = null;
+  power.running = false; power.current = null;
+  if (was && isCallActive() && !isCallAnswered()) hangupActiveCall(); // a call still ringing is cancelled; a live conversation is never cut off
+  renderPowerBar(); renderPowerIdle();
+  if (was && msg) showNotice(msg, { title: "Powerdialer" });
+}
+
+// The bar above the call bar while it runs (always reachable, even with a company card open): who it is on, how many it has
+// called, and Stop. "Dial next" shows when it is waiting on you (no outcome picked, or paused for a booking).
+function renderPowerBar() {
+  if (!power.running) { powerBarEl?.remove(); powerBarEl = null; document.body.classList.remove("has-power-bar"); return; }
+  if (!powerBarEl) {
+    powerBarEl = document.createElement("div");
+    powerBarEl.className = "power-bar";
+    powerBarEl.innerHTML = `<span class="power-dot"></span><span class="power-text"></span><button type="button" class="btn secondary power-next hidden" data-pw="next">Dial next</button><button type="button" class="btn secondary power-stop" data-pw="stop">Stop powerdialer</button>`;
+    document.body.appendChild(powerBarEl);
+    document.body.classList.add("has-power-bar");
+    let lastTouch = 0;
+    const act = (e) => {
+      const b = e.target.closest?.("[data-pw]"); if (!b) return;
+      if (e.type === "pointerup") { if (e.pointerType !== "touch") return; lastTouch = Date.now(); } else if (Date.now() - lastTouch < 700) return;
+      if (b.dataset.pw === "stop") { stopPower(); showToast("Powerdialer stopped."); }
+      else if (!isCallActive()) { primeAudio(); powerSkip(); }
+    };
+    powerBarEl.addEventListener("pointerup", act);
+    powerBarEl.addEventListener("click", act);
+  }
+  const d = power.current && (dials.find((x) => x.id === power.current) || home?.dialById?.(power.current) || (currentDial?.id === power.current ? currentDial : null));
+  const who = d ? (d.full_name || d.company_name || "this company") + (d.full_name && d.company_name ? ` (${d.company_name})` : "") : "";
+  const waitingOnYou = power.paused || (power.callOver && !power.gotOutcome);
+  const text = power.paused ? "Paused. Finish the intro booking, then tap Dial next."
+    : power.talking ? `On a call with ${who}. Pick an outcome when you're done and the next call starts.`
+    : waitingOnYou ? `Pick an outcome for ${who} to carry on, or tap Dial next to skip it.`
+    : !power.current ? "Next call in a moment…"
+    : power.attempt >= 2 ? `Calling ${who} again (2nd try)…`
+    : `Calling ${who}…`;
+  powerBarEl.querySelector(".power-text").textContent = `#${power.called} · ${text}`;
+  powerBarEl.querySelector(".power-next").classList.toggle("hidden", !waitingOnYou);
+}
+
+// When the setting is on and nothing is running: a strip above the list to start it from the top.
+function renderPowerIdle() {
+  const show = profile.powerdialer_enabled === true && !power.running;
+  if (!show) { powerIdleEl?.remove(); powerIdleEl = null; return; }
+  if (powerIdleEl) return;
+  powerIdleEl = document.createElement("div");
+  powerIdleEl.className = "power-idle";
+  powerIdleEl.title = "Rings each owner's mobile twice, down the top three tags (Overdue, Call today, Call whenever), and opens the company when someone picks up. To start lower down, open a company and tap Powerdialer from here.";
+  powerIdleEl.innerHTML = `<div class="power-idle-text"><strong>Powerdialer on</strong> &middot; two rings each, top tags</div><button type="button" class="btn" id="powerStartBtn">Start</button>`;
+  els.dialsTableWrap.parentNode.insertBefore(powerIdleEl, els.dialsTableWrap);
+  syncPowerIdleHeight();
+  powerIdleEl.querySelector("#powerStartBtn").addEventListener("click", () => startPower(null));
+}
+renderPowerIdle();
+
 function handleDeleteDial() {
   openConfirmDelete(async () => {
     const { error } = await supabase.from("dials").delete().eq("id", currentDial.id);
     if (error) return showError(els.dialModalError, error);
+    if (unlogged?.id === currentDial.id) unlogged = null;
     closeDialModal();
     await loadDials();
   });
@@ -3253,6 +3713,7 @@ function openDialModal(index) {
 }
 
 async function closeDialModal() {
+  if (owesHere()) return askForOutcome();
   // Save any notes typed but not yet blurred before the popup disappears.
   await flushCallNotes();
   els.dialModalBackdrop.classList.add("hidden");
@@ -3304,6 +3765,7 @@ let dialSwipeInFlight = false;
 
 async function goToDial(delta) {
   if (dialSwipeInFlight) return;
+  if (owesHere()) return askForOutcome();
   if (dialMode !== "view") return; // don't discard unsaved edits by navigating away
   // Block swipe/prev/next/arrow-keys entirely while the Call notes textarea
   // is actively focused — previously this just auto-flushed (saved) whatever
@@ -4096,6 +4558,8 @@ home = initDialsHome({
   loadFailedHtml: () => loadFailedHTML(),
   openCard: openCardFrom,
   isSheet: sheetMode,
+  goToList: (id) => { currentListId = id; archiveMenuTabId = null; renderTabs(); },
+  onChange: () => renderDialsTable(), // follow-ups loaded / one closed: the tags on the sheet are worked out again
   isHidden: (d) => hiddenStatuses.has(d.contact_status || "uncontacted"),
   rowIcons: (d) => contactActionIcons({
     dialId: d.id, linkedin: d.linkedin, method: d.mobile_phone ? "mobile" : "company", phone: d.mobile_phone || d.company_phone, email: d.email,

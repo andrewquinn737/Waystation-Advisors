@@ -1,5 +1,5 @@
 /* Dials home (js/dialsHome.js): status line + one priority call sheet. Mobile first; uses style.css tokens.
-   Colour is deliberately quiet: a muted 3px stripe on each row and a muted number circle on each header. Meaning is carried by
+   Colour is deliberately quiet: each row is coloured by the dial's own category (status) and each group header has a muted number circle. Meaning is carried by
    the number and the text, so nothing depends on colour. No coloured backgrounds, bands or pills. */
 .dh { --g1: #b8736d; --g2: #bf8b5f; --g3: #7191c2; --g4: #6ea283; --g5: #69a29c; --g6: #b39a5d; --g7: #9097a2; --g8: #8f9fb5; --g9: #a0a7b2; --g10: #a3a3a3; --g11: #adadad;
   display: flex; flex-direction: column; gap: 6px; }
@@ -26,8 +26,17 @@
 .dh-g10 .mc-name, .dh-g11 .mc-name { color: var(--text-muted-strong); font-weight: 500; }
 .dh-row.dh-g10 .mc-name { text-decoration: line-through; text-decoration-thickness: 1px; }
 
-/* Rows (reuse .mobile-card): 3px muted stripe, group label as small gray text on line 2 */
-.dh-row { min-height: 56px; padding-top: 6px; padding-bottom: 6px; cursor: pointer; border-left: 3px solid var(--gc); }
+/* Rows (reuse .mobile-card): the whole row is coloured by the dial's own CATEGORY (its status: white = not called, orange = no response, etc., the same
+   colours as the status menu on the card), not by the call-sheet group it is listed under. Group label as small gray text on line 2. */
+.dh-row { --st-bg: var(--status-uncontacted-bg); --st-bd: var(--status-uncontacted-border); --st-dot: var(--status-uncontacted-dot);
+  min-height: 56px; padding-top: 6px; padding-bottom: 6px; cursor: pointer; background: var(--st-bg); border-color: var(--st-bd); }
+.dh-st-unable_to_contact { --st-bg: var(--status-unable-bg); --st-bd: var(--status-unable-border); --st-dot: var(--status-unable-dot); }
+.dh-st-not_interested { --st-bg: var(--status-not-interested-bg); --st-bd: var(--status-not-interested-border); --st-dot: var(--status-not-interested-dot); }
+.dh-st-no_response { --st-bg: var(--status-no-response-bg); --st-bd: var(--status-no-response-border); --st-dot: var(--status-no-response-dot); }
+.dh-st-busy_callback { --st-bg: var(--status-busy-bg); --st-bd: var(--status-busy-border); --st-dot: var(--status-busy-dot); }
+.dh-st-callback_interested { --st-bg: var(--status-callback-bg); --st-bd: var(--status-callback-border); --st-dot: var(--status-callback-dot); }
+.dh-st-intro_call_scheduled { --st-bg: var(--status-scheduled-bg); --st-bd: var(--status-scheduled-border); --st-dot: var(--status-scheduled-dot); }
+@media (hover: hover) { .dh-row:hover { border-color: var(--st-dot); } }
 .dh-row .mc-main { flex: 1; }
 .dh-meta { margin-top: 0; font-size: 12px; color: var(--text-muted-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dh-msg { color: var(--accent-text); text-decoration: underline; padding: 8px 0; }
@@ -69,14 +78,57 @@
 /* Touch: 44px hit areas without changing how things look (icons get an invisible vertical halo; header icons and tab pills grow). */
 @media (pointer: coarse), (max-width: 720px) {
   .dh .contact-action-btn, #dialsTableWrap .contact-action-btn { position: relative; }
-  /* 40 x 44 touch area around each 28px icon (gap widened so neighbouring areas do not overlap: a stray tap must not text or email instead of calling) */
-  .dh .contact-actions, #dialsTableWrap .contact-actions { gap: 12px; }
+  /* Call / text / email sit close together on the right of each row: 28px circles 6px apart. Each button is a 34 x 44 tap area (circle plus
+     3px either side) and the areas touch without overlapping, so a tap still lands on one icon only. (They used to be 44px wide with a
+     12px gap on top, which put the circles about 28px apart.) */
+  .dh .contact-actions, #dialsTableWrap .contact-actions { gap: 0; }
+  .dh .contact-action-btn, #dialsTableWrap .contact-action-btn { width: 34px; min-width: 34px; } /* min-width too: the call icon is a <button>, which the phone rules make at least 44px wide, so it came out wider than the text and email links */
+  .dh .contact-action-btn::before, #dialsTableWrap .contact-action-btn::before { inset: 8px 3px; }
   .dh .contact-action-btn::after, #dialsTableWrap .contact-action-btn::after { content: ""; position: absolute; inset: -8px -6px; }
   .dial-tab { min-height: 44px; }
 }
+.dh-scope-slot { display: inline-flex; align-items: center; }
+/* Room for the warning button in the header on a phone: the "N prospects displayed" text gives way (ends in ...) instead of running under it. */
+.page-header-left { flex: 1 1 0; min-width: 0; }
+.page-header-left .dials-prospect-count { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dh-scope-slot:empty { display: none; }
+.dh-scope-slot .dh-warn-btn { min-height: 36px; padding: 0 10px; white-space: nowrap; } /* tab-sized, so the dial count and the warning share the header line without overlapping */
 .dh-scope { font-size: 13px; color: var(--text-muted); padding: 2px 4px 8px; display: flex; align-items: center; flex-wrap: wrap; gap: 2px 6px; }
 /* Follow-ups due in other lists: warning icon + count, one button (js/dialsHome.js renderSheet) */
 .dh-warn-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 14px; border: 1px solid color-mix(in srgb, var(--warn, #b26a00) 45%, transparent); border-radius: 10px;
   background: color-mix(in srgb, var(--warn, #b26a00) 10%, transparent); color: var(--warn, #b26a00); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
 .dh-warn-btn.dh-warn-off { border-color: var(--border); background: none; color: var(--accent-text); font-weight: 600; }
 .dh-warn-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* ---- Dials page: one plain alphabetical sheet; each row carries a TAG for where it is in the sequence ---- */
+.dial-tag { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--text-muted-strong);
+  font-size: 11px; font-weight: 600; line-height: 1.6; white-space: nowrap; vertical-align: middle; }
+.dial-tag-overdue { background: #fbe4e1; border-color: #e0a29b; color: #8f2d22; }
+.dial-tag-today { background: #e3edfb; border-color: #9db9e3; color: #24508f; }
+.dial-tag-whenever { background: #eef0f3; border-color: #c5cad2; color: #4a5260; }
+.dial-tag-intro { background: #e0f5e8; border-color: #8fd0a6; color: #1f6b3b; }
+.dial-tag-callback { background: #fff2d6; border-color: #e6c36e; color: #7a5a10; }
+.dial-tag-wait { background: #f3f3f3; border-color: #d3d3d3; color: #777; }
+.dial-tag-done { background: #e9e9e9; border-color: #c4c4c4; color: #666; }
+@media (prefers-color-scheme: dark) {
+  .dial-tag { background: #23262b; border-color: #444a53; color: #c4c9d1; }
+  .dial-tag-overdue { background: #3a1f1c; border-color: #7a3a33; color: #f0b3ab; }
+  .dial-tag-today { background: #1b2a40; border-color: #36507e; color: #a9c4ef; }
+  .dial-tag-intro { background: #12301d; border-color: #2d6a45; color: #9fdcb5; }
+  .dial-tag-callback { background: #362b11; border-color: #7a6320; color: #ecd18a; }
+}
+/* The tag sits on its own line under the company name (table cell and phone card). */
+.dial-tag-row { margin-top: 3px; line-height: 1; }
+.dial-tag-row:empty { display: none; }
+.dial-tag-row .dial-tag { margin-left: 0; }
+#dialsTableWrap .list-table td { vertical-align: middle; }
+/* Phone card: the tag sits beside the owner's name; dials.js moves it to the bottom line (.dial-tag-row) when there is no room. */
+.mc-name-tag { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.mc-name-tag .mc-name-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-name-tag .dial-tag { flex: none; margin-left: 0; }
+/* Desktop table: the tag follows the name and, in a narrow column, wraps under it from the same left edge. */
+#dialsTableWrap .list-table td[data-label="Name"] .dial-tag { margin-left: 4px; }
+/* The text block fills the room beside the call/text/email icons, so dials.js can tell whether the tag fits beside the name. */
+#dialsTableWrap .mobile-card .mc-main { flex: 1 1 0; }
+.dial-tag-unlogged { background: #fde7c7; border-color: #e3a64a; color: #7a4a06; font-weight: 600; }
+@media (prefers-color-scheme: dark) { .dial-tag-unlogged { background: #3b2a12; border-color: #8a6224; color: #f3c987; } }

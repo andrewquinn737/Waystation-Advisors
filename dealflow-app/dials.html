@@ -69,6 +69,8 @@
            just the admin/team-lead-only Sellers/Buyers + Accounts visible
            items. -->
       <div class="page-header-right">
+        <!-- The "N follow-ups due in your other lists" warning (js/dialsHome.js) sits here, just left of the search icon. -->
+        <span class="dh-scope-slot" id="dialsScopeSlot"></span>
         <button type="button" class="page-header-settings" id="headerSearchBtn" title="Search" aria-label="Search">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
         </button>
@@ -371,6 +373,12 @@
         <button type="button" class="advanced-settings-row" id="autodialRow">
           <span class="advanced-settings-row-label">Autodial</span>
           <span class="toggle-switch" id="autodialToggle" role="switch" aria-checked="false"><span class="toggle-switch-thumb"></span></span>
+        </button>
+        <!-- Powerdialer (js/powerdialer.js + dials.js): calls each owner's mobile down the list on its own until you press Stop, and opens
+             the company when someone picks up. Exclusive with Autodial. -->
+        <button type="button" class="advanced-settings-row" id="powerdialerRow">
+          <span class="advanced-settings-row-label">Powerdialer <span class="advanced-settings-row-hint">rings each mobile twice, down the list</span></span>
+          <span class="toggle-switch" id="powerdialerToggle" role="switch" aria-checked="false"><span class="toggle-switch-thumb"></span></span>
         </button>
         <!-- Transcript calling (js/autodial.js wireProfileToggle): on (default) = calls run in the app (company number) with a
              live transcript; off = calls open the phone's own dialer, from your own number. -->

@@ -2198,3 +2198,39 @@ input.picker-field { cursor: pointer; color: var(--text); background-color: var(
   background-repeat: no-repeat; background-position: right 12px center; }
 
 .thread-detail-subject:focus { outline: none; }
+
+/* ---- Powerdialer (js/dials.js) ---- */
+.advanced-settings-row-hint { display: block; font-size: 12px; font-weight: 400; color: var(--text-muted); margin-top: 2px; }
+/* The running bar sits at the bottom, directly above the in-call bar (which sets --call-bar-h), so it never covers a card's close button. */
+.power-bar {
+  position: fixed; left: 12px; right: 12px; bottom: calc(var(--call-bar-h, calc(24px + env(safe-area-inset-bottom, 0px))) - 6px); z-index: 141; max-width: 560px; margin: 0 auto;
+  display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 12px;
+  background: var(--surface); border: 1px solid var(--border); box-shadow: 0 6px 22px rgba(0,0,0,.25);
+}
+.power-dot { width: 10px; height: 10px; border-radius: 50%; background: #2e9e5b; flex: 0 0 auto; animation: power-pulse 1.4s ease-in-out infinite; }
+@keyframes power-pulse { 50% { opacity: .35; } }
+.power-text { flex: 1 1 auto; min-width: 0; font-size: 12.5px; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.power-bar .btn { flex: 0 0 auto; padding: 6px 11px; font-size: 13px; }
+.power-bar .power-stop { background: transparent; color: #d1453b; border: 1.5px solid #d1453b; }
+.power-bar .power-next.hidden { display: none; }
+body.has-power-bar { padding-bottom: 76px; }
+body.has-power-bar #dialModalBackdrop { padding-bottom: calc(var(--call-bar-h, 0px) + 68px) !important; }
+.power-idle {
+  box-sizing: border-box; display: flex; align-items: center; gap: 10px; margin: 0 0 8px; padding: 0 4px 0 14px; height: 34px; border-radius: 6px; /* same height as a tab (dials.js sets the exact value) */
+  background: var(--surface); border: 1px solid var(--border);
+}
+@media (max-width: 720px), (pointer: coarse) { .power-idle { height: 44px; } }
+.power-idle-text { flex: 1 1 auto; min-width: 0; font-size: 13px; line-height: 1.2; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.power-idle-text strong { color: var(--text); }
+/* The Start button always sits inside the box: shorter than it, whatever the phone tap-size rules say. */
+.power-idle .btn { flex: 0 0 auto; box-sizing: border-box; height: calc(100% - 8px); min-height: 0 !important; padding: 0 14px; font-size: 13px; line-height: 1; display: inline-flex; align-items: center; }
+.dial-power-row { margin-top: 6px; }
+.dial-power-btn { font: inherit; font-size: 13px; font-weight: 600; padding: 6px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
+
+/* call bar: the outcome the transcript points to (voicemail -> No answer), and the nudge when Close / Next is tapped first */
+.call-outcome-chip.suggested:not(.active) { border-color: var(--tone); box-shadow: inset 0 0 0 1px var(--tone); }
+.call-outcome-hint { font-size: 12px; font-weight: 500; color: var(--text-muted); margin-left: 6px; }
+.call-panel-outcome.needs-outcome .call-outcome-msg { color: var(--danger, #b42318); font-weight: 600; }
+/* the bar's chips stay visible while a call still needs its outcome, even with the card open */
+body:has(#dialModalBackdrop:not(.hidden)) .call-panel .call-panel-outcome.needs-outcome .call-outcome-chips,
+body:has(#dialModalBackdrop:not(.hidden)) .call-panel .call-panel-outcome.needs-outcome .call-outcome-label { display: flex; }

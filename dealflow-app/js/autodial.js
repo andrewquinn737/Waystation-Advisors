@@ -50,3 +50,27 @@ export function wireProfileToggle(rowBtn, switchEl, profile, column, defaultOn =
     }
   });
 }
+
+// Autodial and Powerdialer are two ways of working the list, so only one can be on: turning one on turns the other off.
+// onChange() lets the page show or hide its Powerdialer controls.
+export function wireDialerToggles({ autoRow, autoSwitch, powerRow, powerSwitch, profile, onChange }) {
+  if (!autoRow || !autoSwitch || !powerRow || !powerSwitch) return;
+  const paint = (sw, on) => { sw.classList.toggle("on", on); sw.setAttribute("aria-checked", String(on)); };
+  const render = () => { paint(autoSwitch, profile.autodial_enabled === true); paint(powerSwitch, profile.powerdialer_enabled === true); };
+  render();
+  const save = async (patch) => {
+    const before = { autodial_enabled: profile.autodial_enabled, powerdialer_enabled: profile.powerdialer_enabled };
+    Object.assign(profile, patch);
+    render(); onChange?.();
+    const { error } = await supabase.from("profiles").update(patch).eq("id", profile.id);
+    if (error) { console.error("Failed to update dialer setting", error); Object.assign(profile, before); render(); onChange?.(); }
+  };
+  autoRow.addEventListener("click", () => {
+    const next = profile.autodial_enabled !== true;
+    save(next ? { autodial_enabled: true, powerdialer_enabled: false } : { autodial_enabled: false });
+  });
+  powerRow.addEventListener("click", () => {
+    const next = profile.powerdialer_enabled !== true;
+    save(next ? { powerdialer_enabled: true, autodial_enabled: false } : { powerdialer_enabled: false });
+  });
+}

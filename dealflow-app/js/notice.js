@@ -4,7 +4,7 @@
 
 import { lockPageScroll, unlockPageScroll } from "./modalLock.js";
 
-let modalEl, titleEl, messageEl, actionBtn;
+let modalEl, titleEl, messageEl, actionBtn, secondBtn;
 
 function ensureModal() {
   if (modalEl) return;
@@ -18,6 +18,7 @@ function ensureModal() {
       <p class="help-text" id="noticeMessage" style="font-size:14px;"></p>
       <div class="form-actions">
         <button type="button" class="btn hidden" id="noticeActionBtn"></button>
+        <button type="button" class="btn secondary hidden" id="noticeSecondBtn"></button>
         <button type="button" class="btn secondary" id="noticeCloseBtn">OK</button>
       </div>
     </div>`;
@@ -25,6 +26,7 @@ function ensureModal() {
   titleEl = modalEl.querySelector("#noticeTitle");
   messageEl = modalEl.querySelector("#noticeMessage");
   actionBtn = modalEl.querySelector("#noticeActionBtn");
+  secondBtn = modalEl.querySelector("#noticeSecondBtn");
   modalEl.querySelector("#noticeCloseBtn").addEventListener("click", closeNotice);
   modalEl.addEventListener("click", (e) => {
     if (e.target === modalEl) closeNotice();
@@ -36,7 +38,7 @@ function closeNotice() {
   unlockPageScroll();
 }
 
-// opts: { title?, actionLabel?, onAction? }
+// opts: { title?, actionLabel?, onAction?, secondaryLabel?, onSecondary? }
 export function showNotice(message, opts = {}) {
   ensureModal();
   titleEl.textContent = opts.title || "Heads up";
@@ -47,6 +49,14 @@ export function showNotice(message, opts = {}) {
     actionBtn.onclick = () => {
       closeNotice();
       if (opts.onAction) opts.onAction();
+    };
+  }
+  secondBtn.classList.toggle("hidden", !opts.secondaryLabel);
+  if (opts.secondaryLabel) {
+    secondBtn.textContent = opts.secondaryLabel;
+    secondBtn.onclick = () => {
+      closeNotice();
+      if (opts.onSecondary) opts.onSecondary();
     };
   }
   modalEl.classList.remove("hidden");

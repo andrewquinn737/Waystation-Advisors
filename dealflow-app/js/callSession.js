@@ -22,6 +22,14 @@ let primed = null; // an AudioContext unlocked inside a tap, for a call that sta
 export function isCallActive() {
   return active;
 }
+// Powerdialer helpers: is the live call one the owner has picked up, and a way to hang up a call that is still ringing.
+let activeAnswered = false, hangupCurrent = null;
+export function isCallAnswered() {
+  return active && activeAnswered;
+}
+export function hangupActiveCall() {
+  try { hangupCurrent?.(); } catch { /* ignore */ }
+}
 // Autodial starts its call right after a database save, i.e. a beat after the tap that chose the
 // category — so the audio context is created/unlocked inside that tap and reused by startCall.
 export function primeAudio() {
@@ -53,13 +61,20 @@ function micProblem(err) {
   const fix = ios ? "In Safari tap the aA button in the address bar, then Website Settings, then set Microphone to Allow. (Installed app: Settings > Waystation > Microphone.)"
     : /Android/.test(ua) ? "Tap the lock icon next to the address, then Permissions, then set Microphone to Allow."
     : "Click the lock icon at the left of the address bar and set Microphone to Allow.";
-  return { reason: "mic_denied", msg: "The microphone is blocked for this site, so the live transcript and recording are off. " + fix + " Your next call will use it automatically; no reload needed." };
+  return { reason: "mic_denied", msg: "The microphone is blocked for this site, so the call can't be made in the app. Browsers only ask once, so it has to be allowed in the site settings. " + fix + " Then tap Try again (no reload needed)." };
 }
-let lastExplained = 0;
-function explainFallback(why) {
-  if (Date.now() - lastExplained < 10 * 60 * 1000) return; // once per 10 minutes, so a run of calls is not nagged
-  lastExplained = Date.now();
-  showNotice(why.msg, { title: "This call used your phone's dialer" });
+// Opens the microphone. A browser prompt that was only dismissed (or that Safari asks again) is asked ONE more time right away; a
+// real "Block" can't be re-asked by any web page, so that case throws and the caller offers "Try again" once it is allowed.
+export async function openMic() {
+  const ask = () => navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  try { return await ask(); }
+  catch (err) {
+    const permErr = err?.name === "NotAllowedError" || err?.name === "SecurityError";
+    let state = null;
+    try { state = (await navigator.permissions.query({ name: "microphone" })).state; } catch { /* Safari: no answer, so just ask again */ }
+    if (permErr && state !== "denied") return await ask();
+    throw err;
+  }
 }
 
 // opts: { dial, phone, method ('mobile'|'company'), profile, onDialed(), onSummary(callId), fallbackTel(phone), onNoAnswer() }
@@ -67,7 +82,7 @@ export async function startCall(opts) {
   const { dial, phone, method, profile } = opts;
   if (active) { showNotice("You're already on a call. Hang up first.", { title: "Call in progress" }); return; }
   const to = toE164(phone);
-  if (!to) { opts.fallbackTel(phone); return; }
+  if (!to) { opts.fallbackTel(phone, "number"); return; }
   if (await callBlocked(to)) return;
   if (!toE164(profile.phone)) {
     showNotice("Add your cell number to your profile (Profile → Edit) before calling. We need it to ring you if an owner calls back.", {
@@ -94,10 +109,12 @@ export async function startCall(opts) {
     name: dial.full_name || dial.company_name, company: dial.company_name,
     onHangup: () => { try { call?.hangup(); } catch { /* ignore */ } if (!call) finish("Call cancelled"); },
     onMute: (m) => setMuted(m),
-    onOutcome: opts.onOutcome, onNext: opts.onNext, outcomes: opts.outcomes,
+    onOutcome: opts.onOutcome, onNext: opts.onNext, outcomes: opts.outcomes, needsOutcome: opts.needsOutcome, onSuggest: opts.onSuggest,
     onDtmf: (d) => { try { call?.dtmf(d); } catch { /* call not connected yet */ } },
   });
 
+
+  hangupCurrent = () => { try { call?.hangup(); } catch { /* ignore */ } if (!call) finish("Call cancelled"); };
 
   // Leaving the page mid-call (Back, a nav tap, closing the tab) used to drop the call silently and leave its row open forever.
   // Now: the browser asks first; a tap on an in-app link asks "End the call?"; and if the page goes anyway the call row is closed
@@ -123,7 +140,7 @@ export async function startCall(opts) {
       remoteAudio.srcObject = rs;
       try { rs.addEventListener("addtrack", () => remoteAudio.play?.().catch(() => {})); } catch { /* ignore */ }
     }
-    remoteAudio.muted = false;
+    remoteAudio.muted = !!opts.quietRinging && !answeredAt; // Powerdialer: no ringback until someone actually picks up
     if (remoteAudio.paused) remoteAudio.play?.().catch(() => {});
   };
 
@@ -137,7 +154,7 @@ export async function startCall(opts) {
     clearInterval(guard); guard = null;
     document.removeEventListener("visibilitychange", onVis); document.removeEventListener("visibilitychange", onVisWake); clearTimeout(micTimer);
     removeLeaveGuards();
-    active = false;
+    active = false; activeAnswered = false; hangupCurrent = null;
   };
   // The phone or browser can silence the microphone mid-call (another app or notification grabbing audio, a
   // Bluetooth switch, the page being backgrounded). Say so on screen, and re-open the mic if it was cut off.
@@ -239,6 +256,7 @@ export async function startCall(opts) {
     let recorded = null;
     try { if (recorder) recorded = await recorder.stop(); } catch { /* ignore */ }
     cleanupMedia();
+    try { opts.onEnded?.({ answered: !!answeredAt, seconds: answeredAt ? Math.round((endedAt - answeredAt) / 1000) : 0 }); } catch { /* ignore */ }
     if (recorded && callId && answeredAt) holdRecording(profile, callId, dial.id, recorded).then((saved) => { if (saved) opts.onRecordingSaved?.(); }, () => {});
     if (callId) {
       const patch = { ended_at: endedAt.toISOString(), answered: !!answeredAt };
@@ -268,6 +286,9 @@ export async function startCall(opts) {
     finished = true;
     if (callId) await supabase.from("calls").update({ ended_at: new Date().toISOString(), transcribed: false, skip_reason: "not_connected" }).eq("id", callId);
     cleanupMedia(); panel.close();
+    let handled = false;
+    try { handled = opts.onFailed?.({ reason: "not_connected" }) === true; } catch { /* ignore */ } // the Powerdialer logs it itself and moves on, no pop-up
+    if (handled) return;
     showNotice("The in-app call couldn't connect, so nothing was recorded for this contact. You can call from your phone instead.", {
       title: "Call didn't connect", actionLabel: "Call from my phone",
       onAction: () => { opts.fallbackTel(phone); },
@@ -278,15 +299,23 @@ export async function startCall(opts) {
     finished = true;
     if (callId) await supabase.from("calls").update({ skip_reason: ringing ? null : reason, transcribed: false, ended_at: new Date().toISOString() }).eq("id", callId);
     cleanupMedia(); panel.close();
+    try { opts.onFailed?.(); } catch { /* ignore */ }
     if (!ringing) { opts.fallbackTel(phone); } else showNotice(label || "The call couldn't connect.", { title: "Call failed" });
   }
 
   try {
-    try { mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }); }
+    try { mic = await openMic(); }
     catch (err) {
+      // No microphone: stay in the app. Nothing is dialed on the phone unless the caller chooses it, and "Try again" asks the
+      // browser again (it works as soon as the microphone has been allowed, with no reload).
       const why = micProblem(err);
-      await logNative(profile, dial, to, dial.state, why.reason, method); cleanupMedia(); panel.close(); opts.fallbackTel(phone);
-      explainFallback(why); // the call itself goes ahead on the phone's dialer; this says why it has no transcript and how to fix it
+      cleanupMedia(); panel.close();
+      try { opts.onFailed?.({ reason: "mic" }); } catch { /* ignore */ }
+      showNotice(why.msg, {
+        title: "Can't use the microphone",
+        actionLabel: "Try again", onAction: () => startCall(opts),
+        secondaryLabel: "Call from my phone", onSecondary: () => { logNative(profile, dial, to, dial.state, why.reason, method); opts.fallbackTel(phone); },
+      });
       return;
     }
     document.addEventListener("visibilitychange", onVis); document.addEventListener("visibilitychange", onVisWake); onVisWake();
@@ -295,7 +324,7 @@ export async function startCall(opts) {
     const { data: t, error: te } = await withTimeout(supabase.functions.invoke("telnyx-token", { body: { to_number: to, owner_state: dial.state || null } }), 8000, "token");
     if (te?.context?.status === 403) { cleanupMedia(); panel.close(); active = false; finished = true; showNotice("Test app: calls limited to the test number", { title: "Test app" }); return; }
     if (te || !t) throw new Error("token");
-    if (t.decision === "native") { await logNative(profile, dial, to, dial.state, "unknown_state", method); cleanupMedia(); panel.close(); opts.fallbackTel(phone); return; }
+    if (t.decision === "native") { await logNative(profile, dial, to, dial.state, "unknown_state", method); cleanupMedia(); panel.close(); opts.fallbackTel(phone, "number"); return; }
     transcribe = t.decision === "record";
 
     const { data: row, error: re } = await supabase.from("calls").insert({
@@ -320,9 +349,13 @@ export async function startCall(opts) {
       const st = c.state;
       attachRemote(c); // as early as the carrier sends audio (ringback, greeting), not only once "active"
       if (st === "trying" || st === "requesting") panel.state("Dialing…");
-      if (st === "ringing" || st === "early") { ringing = true; panel.state("Ringing…"); markDialed(); }
+      if (st === "ringing" || st === "early") {
+        if (!ringing) { try { opts.onRinging?.(); } catch { /* ignore */ } }
+        ringing = true; panel.state("Ringing…"); markDialed();
+      }
       if (st === "active" && !answeredAt) {
         answeredAt = new Date(); ringing = true; startGuard(); markDialed();
+        activeAnswered = true; attachRemote(c); try { opts.onAnswered?.({ transcribed: transcribe, remoteStream: c.remoteStream || null }); } catch { /* ignore */ }
         panel.state(transcribe ? "Transcribing" : "Connected"); panel.startTimer();
         // The owner's first words can arrive a beat after "active": keep nudging playback for a few seconds.
         let nudges = 0;
@@ -331,7 +364,7 @@ export async function startCall(opts) {
         supabase.from("calls").update({ answered: true, answered_at: answeredAt.toISOString(), ...(sess ? { telnyx_call_id: sess } : {}) }).eq("id", callId).then(() => {}, () => {});
         if (transcribe && ctx && c.remoteStream) {
           try {
-            transcript = startTranscript({ callId, onLine: (l) => panel.addLine(l), onInterim: (i) => panel.interim(i), onFailed: () => panel.note("Live transcript unavailable — the call continues.") });
+            transcript = startTranscript({ callId, onLine: (l) => { panel.addLine(l); try { opts.onLine?.(l, false); } catch { /* ignore */ } }, onInterim: (i) => { panel.interim(i); try { opts.onLine?.(i, true); } catch { /* ignore */ } }, onFailed: () => panel.note("Live transcript unavailable — the call continues.") });
             stopAudio = await startCallAudio({ ctx, micStream: c.localStream || mic, remoteStream: c.remoteStream, onFrame: (b) => transcript?.sendAudio(b) });
             if ((profile.record_accepted_calls !== false || profile.record_all_calls === true) && window.MediaRecorder) {
               try { recorder = startRecorder({ ctx, micStream: c.localStream || mic, remoteStream: c.remoteStream }); panel.state("Recording and transcribing"); } catch { recorder = null; }
@@ -345,7 +378,7 @@ export async function startCall(opts) {
         if (!answeredAt && !ringing && !finished) { await notConnected(c); return; }
         const unanswered = !answeredAt && !finished;
         await finish(answeredAt ? "Call ended" : "No answer");
-        if (unanswered) opts.onNoAnswer?.(); // rang out (or the caller gave up while it rang): nobody picked up
+        if (unanswered && (await opts.onNoAnswer?.())) panel.markOutcome("no_response"); // rang out (or the caller gave up while it rang): nobody picked up
       }
     });
     client.connect();
