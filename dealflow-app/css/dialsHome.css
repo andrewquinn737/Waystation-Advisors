@@ -130,3 +130,5 @@
 #dialsTableWrap .list-table td[data-label="Name"] .dial-tag { margin-left: 4px; }
 /* The text block fills the room beside the call/text/email icons, so dials.js can tell whether the tag fits beside the name. */
 #dialsTableWrap .mobile-card .mc-main { flex: 1 1 0; }
+.dial-tag-unlogged { background: #fde7c7; border-color: #e3a64a; color: #7a4a06; font-weight: 600; }
+@media (prefers-color-scheme: dark) { .dial-tag-unlogged { background: #3b2a12; border-color: #8a6224; color: #f3c987; } }

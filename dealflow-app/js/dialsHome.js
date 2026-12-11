@@ -20,6 +20,7 @@ const dayDiff = (a, b) => Math.round((Date.parse(a) - Date.parse(b)) / 86400000)
 // n is the internal group id (CSS stripe colour); the number on screen is the position in the list this person sees.
 // Busy callbacks share "Callback - Interested"; a finished sequence shares "No Response". "In sequence" (emailing / waiting on a later call step) is shown to everyone, so no company on a tab is ever hidden.
 const GROUPS = [
+  { n: 6, label: "No outcome logged" }, // called, but nobody picked how it went: log it first (not part of Autodial's queue)
   { n: 1, label: "Overdue Calls" }, { n: 2, label: "Call Today" }, { n: 3, label: "Call Whenever" }, { n: 4, label: "Intro Calls" },
   { n: 5, label: "Callback - Interested" }, { n: 7, label: "No Response" },
   { n: 8, label: "In sequence" }, // emailing or in the 3-step call follow-up; nothing due yet (shows the next step + date)
@@ -95,13 +96,14 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
     if (st === "no_response") return 7;
     if (st === "unable_to_contact") return 10;
     if (st === "not_interested") return 11;
-    if (st === "uncontacted") return 3;
+    if (st === "uncontacted") return d.last_called_at ? 6 : 3; // called, but no outcome picked yet
     return 3; // any other / unknown status: still listed (never hidden), with the not-called-yet dials
   }
   // ---- tags: where a company is in the sequence ---------------------------------------------------------------------
   // The Dials page is one plain alphabetical sheet; every row carries one of these tags and the sheet is ordered by tag first
   // (Overdue, Call today, Call whenever, ...), then by name. The Powerdialer / Autodial only ever work the first three.
   const TAGS = {
+    unlogged: { rank: 0, key: "unlogged", label: "No outcome logged" }, // called, nobody picked how it went: sorted first, never auto-dialed
     overdue: { rank: 1, key: "overdue", label: "Overdue" },
     today: { rank: 2, key: "today", label: "Call today" },
     whenever: { rank: 3, key: "whenever", label: "Call whenever" },
@@ -119,6 +121,7 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
     const st = d.contact_status || "uncontacted", ts = tasksByDial().get(d.id) || [], today = localDate(tz);
     const callTask = ts.find((t) => CALL_KINDS.includes(t.kind)) || null;
     const base = { callKind: callTask?.kind || null, callable: !ts.length || !!callTask };
+    if (st === "uncontacted" && d.last_called_at) return { ...TAGS.unlogged, ...base, sub: "pick how it went" };
     if (ts.length) {
       const late = ts.some((t) => t.due_on && t.due_on < today);
       const t = { ...(late ? TAGS.overdue : TAGS.today), ...base };
@@ -185,8 +188,8 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
   }
 
   // ---- render --------------------------------------------------------------------------------------------------
-  // Groups 1-3 (past due, due today, not called yet) and No Response (the orange list at the bottom) start open; the rest are one tap away.
-  const isOpen = (g) => (openState.has(g.n) ? openState.get(g.n) : g.n <= 3 || g.n === 7); // the No Response list at the bottom starts open too
+  // Groups 1-3 (past due, due today, not called yet), "No outcome logged" and No Response (the orange list at the bottom) start open.
+  const isOpen = (g) => (openState.has(g.n) ? openState.get(g.n) : g.n <= 3 || g.n === 6 || g.n === 7);
   function rowHtml(g, it) {
     const { d, t } = it, who = [d.full_name, [d.city, d.state].filter(Boolean).join(", ")].filter(Boolean).join(" · ");
     const bits = []; // the group header already says which group this is
@@ -212,7 +215,10 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
       if (d.seq_state === "awaiting_copy") bits.push("First email not sent yet");
       else if (nx) bits.push(`Next: ${esc(NEXT[nx.kind] || nx.kind)} · ${esc(new Date(nx.due_on + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }))}`);
       else bits.push(d.sequence === "call3" ? "Follow-up calls finished" : "Waiting for the first email to send");
-    } else if (d.callback_at && [4, 5, 6].includes(g.n)) {
+    } else if (g.n === 6) {
+      bits.push(`<b class="dh-do">Pick how the call went</b>`);
+      if (d.last_called_at) bits.push(`called ${esc(new Date(d.last_called_at).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }))}`);
+    } else if (d.callback_at && [4, 5].includes(g.n)) {
       const c = callbackText(d.callback_at);
       bits.push(`${c.missed ? "Missed · " : ""}${esc(c.text)}`);
     }

@@ -627,6 +627,32 @@ async function autoMarkContacted(dial, method) {
 // has really taken over, which shows up as this page going into the background. (Cancelling the prompt
 // leaves the page in front, so nothing is recorded; a pending tap expires after 45 s.)
 let pendingNative = null;
+
+// The last company actually called whose outcome nobody has picked yet. Until one is picked, its card can't be closed or left and
+// no other company can be called (calling the same one again is fine), so every call ends up counted. A reload forgets it; the call
+// sheet's "No outcome logged" group still shows those companies.
+let unlogged = null;
+const markUnlogged = (dial) => { unlogged = { id: dial.id, name: dial.company_name || dial.full_name || "the last company" }; };
+const cardOpenOn = (id) => currentDial?.id === id && !els.dialModalBackdrop.classList.contains("hidden");
+function openUnlogged() {
+  if (!unlogged) return;
+  if (cardOpenOn(unlogged.id)) return askForOutcome();
+  const set = visibleDials(), idx = set.findIndex((x) => x.id === unlogged.id);
+  const d = idx >= 0 ? null : dials.find((x) => x.id === unlogged.id) || home?.dialById?.(unlogged.id);
+  if (idx >= 0) openCardFrom(set, idx); else if (d) openCardFrom([d], 0); else { unlogged = null; return; }
+  askForOutcome();
+}
+const owesHere = () => !!unlogged && unlogged.id === currentDial?.id && dialMode === "view" && !isCallActive() && !(power.running && power.current === unlogged.id);
+function askForOutcome() {
+  els.dialModalError.textContent = "Pick how the call went (the status button at the top) before you leave this company.";
+  els.dialModalError.classList.remove("hidden");
+}
+// true = the caller must log the last call first (and has been told so)
+function outcomeOwed(nextDialId) {
+  if (!unlogged || unlogged.id === nextDialId || isCallActive() || power.running) return false; // the Powerdialer waits for outcomes itself
+  showNotice(`Log how the call to ${unlogged.name} went first, so it is counted.`, { title: "Pick an outcome", actionLabel: `Open ${unlogged.name}`, onAction: openUnlogged });
+  return true;
+}
 async function dialViaPhone(dial, method, phone) {
   if (await callBlocked(phone)) return;
   countCallTry(dial, phone, method);
@@ -640,7 +666,7 @@ async function commitPendingNative() {
   p.busy = true;
   const ok = await autoMarkContacted(p.dial, p.method);
   p.busy = false;
-  if (ok && pendingNative === p) pendingNative = null;
+  if (ok && pendingNative === p) { pendingNative = null; markUnlogged(p.dial); }
 }
 document.addEventListener("visibilitychange", () => {
   if (!pendingNative) return;
@@ -657,15 +683,17 @@ function countCallTry(dial, phone, method) {
     ? { ...autoCall, attempt: autoCall.attempt + 1 } : { dialId: dial.id, method, phone, attempt: 1 };
 }
 function placeCall(dial, phone, method) {
+  if (outcomeOwed(dial.id)) return false;
   noteRunStart(dial);
   // "Transcript calling" off (Dials > Advanced): plain calling through the phone's own dialer, no in-app call.
   if (profile.transcript_calling_enabled === false) {
     dialViaPhone(dial, method, phone);
-    return;
+    return true;
   }
   startCall({
     dial, phone, method, profile,
-    onDialed: () => { countCallTry(dial, phone, method); return autoMarkContacted(dial, method); },
+    onDialed: () => { countCallTry(dial, phone, method); markUnlogged(dial); return autoMarkContacted(dial, method); },
+    needsOutcome: () => unlogged?.id === dial.id,
     onSummary: () => { if (currentDial?.id === dial.id) loadDialTranscript(); },
     onRecordingSaved: () => { if (currentDial?.id === dial.id) loadDialTranscript(); },
     // The phone's own dialer takes over when the in-app call can't start (blocked microphone, no line). A powerdialer run can't
@@ -697,7 +725,8 @@ function placeCall(dial, phone, method) {
     // Same outcomes, labels and follow-ups as the card (callback time picker, intro booking), so there is one flow, not two.
     outcomes: OUTCOME_CHIPS,
     onOutcome: async (status) => {
-      if (!(currentDial?.id === dial.id && dialMode === "view")) return false;
+      if (currentDial?.id === dial.id && dialMode !== "view") return false; // mid-edit on this card: save from the card
+      if (!cardOpenOn(dial.id)) { const set = visibleDials(), i = set.findIndex((x) => x.id === dial.id); if (i >= 0) openCardFrom(set, i); else openCardFrom([dial], 0); }
       if (status === "intro_call_scheduled" && dial.contact_status !== "intro_call_scheduled" && introInfoMissing(dial)) return false;
       introRevert = status === "intro_call_scheduled" && dial.contact_status !== "intro_call_scheduled" ? snapIntro(dial) : null;
       const isCallback = !!OUTCOMES.find((o) => o.status === status)?.callback;
@@ -712,19 +741,21 @@ function placeCall(dial, phone, method) {
       else if (target) setTimeout(() => runAutodial(target), 0);
       return true;
     },
-    // Autodial on: a call nobody picked up is logged as "No answer" by itself, then Autodial carries on (a mobile is rung a
-    // second time first). A voicemail greeting counts as answered, so those still wait for the caller to pick the outcome.
-    onNoAnswer: () => {
-      if (power.running && power.current === dial.id) { powerNoAnswer(dial); return; }
-      if (!profile.autodial_enabled) return;
-      setTimeout(async () => {
-        if (!(currentDial?.id === dial.id && dialMode === "view") || isCallActive()) return; // the caller already moved on
-        const target = autodialTarget("no_response");
-        const secondTry = autoCall?.dialId === dial.id && autoCall.attempt >= 2; // rung twice: off the call lists
-        if (!(await updateDialStatus("no_response", { closeAllCallTasks: secondTry }))) return; // error is shown on the card; the caller picks it by hand
-        showToast("No answer. Marked as No answer.");
-        if (target) runAutodial(target);
-      }, 1500);
+    // Powerdialer: it rings twice and logs "No answer" itself. Otherwise a call nobody picked up is logged as "No answer" by itself
+    // (only over Not contacted / No answer: a callback or any other status the caller set stays, and they pick the outcome), and
+    // Autodial, if on, carries on. A voicemail greeting counts as answered, so those wait for the caller, with "No answer" suggested.
+    onNoAnswer: async () => {
+      if (power.running && power.current === dial.id) { powerNoAnswer(dial); return false; }
+      const st = (currentDial?.id === dial.id ? currentDial : dial).contact_status || "uncontacted";
+      if (!["uncontacted", "no_response"].includes(st)) return false;
+      const onCard = currentDial?.id === dial.id && dialMode === "view";
+      const target = onCard && profile.autodial_enabled ? autodialTarget("no_response") : null;
+      const secondTry = autoCall?.dialId === dial.id && autoCall.attempt >= 2; // rung twice: off the call lists
+      const saved = onCard ? await updateDialStatus("no_response", { closeAllCallTasks: secondTry }) : await setStatusQuietly(dial, "no_response", { closeAllCallTasks: secondTry });
+      if (!saved) return false; // the error is shown; the caller picks it by hand
+      showToast("No answer. Marked as No answer.");
+      if (target) setTimeout(() => { if (!isCallActive() && currentDial?.id === dial.id) runAutodial(target); }, 1500);
+      return true;
     },
     onNext: () => {
       if (power.running) { primeAudio(); powerSkip(); return; } // the powerdialer applies its two-calls rule, then carries on
@@ -740,8 +771,8 @@ document.addEventListener(
     e.preventDefault();
     e.stopPropagation();
     const dial = dials.find((d) => d.id === btn.dataset.dialId) || (currentDial?.id === btn.dataset.dialId ? currentDial : null) || home?.dialById?.(btn.dataset.dialId);
-    if (dial) placeCall(dial, btn.dataset.tel, btn.dataset.method || "mobile");
-    if (btn.closest(".dh-row") && home?.openCall) setTimeout(() => home.openCall(btn.dataset.dialId), 400); // call sheet: open the card to log the outcome
+    const placed = dial ? placeCall(dial, btn.dataset.tel, btn.dataset.method || "mobile") : false;
+    if (placed !== false && btn.closest(".dh-row") && home?.openCall) setTimeout(() => home.openCall(btn.dataset.dialId), 400); // call sheet: open the card to log the outcome
   },
   true
 );
@@ -3260,10 +3291,12 @@ async function updateDialStatus(newStatus, opts = {}) {
   const { error: syncErr } = await supabase.rpc("sync_latest_call_status", { p_dial_id: currentDial.id, p_status: newStatus });
   if (syncErr) { console.error("sync_latest_call_status failed", syncErr); showToast("The outcome was saved, but the call log did not update. Reports may be off until you retry.", "bad"); }
 
+  if (unlogged?.id === currentDial.id) unlogged = null;
   renderDialModal();
   renderDialsTable();
   return true;
 }
+
 
 // ---------------------------------------------------------------------------
 // Autodial (setting in Dials > Advanced, js/autodial.js). The moment an outcome is chosen it:
@@ -3337,7 +3370,7 @@ function runAutodial(target) {
     return;
   }
   const d = target.dial, num = target.number || sequenceNumber(d, home?.callTaskFor(d.id)?.kind);
-  if (!num) return;
+  if (!num || outcomeOwed(d.id)) return;
   const set = visibleDials(), idx = set.findIndex((x) => x.id === d.id);
   if (idx >= 0) openCardFrom(set, idx); else openCardFrom([d], 0); // a follow-up from another tab is not in this list's array
   if (target.attempt === 2) showToast("No answer. Calling the mobile a second time.");
@@ -3377,7 +3410,7 @@ function powerPhone(d) {
 }
 const powerCanCall = (d) => !!powerPhone(d) && POWER_STATUSES.includes(d.contact_status || "uncontacted");
 // ...and only from the top three tags: a company that was already rung twice (No need to call) or is complete is never picked.
-const powerOk = (d) => powerCanCall(d) && !(home?.tagFor && home.tagFor(d).rank > 3);
+const powerOk = (d) => powerCanCall(d) && !(home?.tagFor && [0, 4, 5, 6, 7].includes(home.tagFor(d).rank)); // never a call still waiting for its outcome
 
 function powerNextDial(afterId) {
   const live = liveCallQueue().filter((x) => powerCanCall(x.d) && !runOrder.visited.has(x.d.id));
@@ -3659,6 +3692,7 @@ function handleDeleteDial() {
   openConfirmDelete(async () => {
     const { error } = await supabase.from("dials").delete().eq("id", currentDial.id);
     if (error) return showError(els.dialModalError, error);
+    if (unlogged?.id === currentDial.id) unlogged = null;
     closeDialModal();
     await loadDials();
   });
@@ -3679,6 +3713,7 @@ function openDialModal(index) {
 }
 
 async function closeDialModal() {
+  if (owesHere()) return askForOutcome();
   // Save any notes typed but not yet blurred before the popup disappears.
   await flushCallNotes();
   els.dialModalBackdrop.classList.add("hidden");
@@ -3730,6 +3765,7 @@ let dialSwipeInFlight = false;
 
 async function goToDial(delta) {
   if (dialSwipeInFlight) return;
+  if (owesHere()) return askForOutcome();
   if (dialMode !== "view") return; // don't discard unsaved edits by navigating away
   // Block swipe/prev/next/arrow-keys entirely while the Call notes textarea
   // is actively focused — previously this just auto-flushed (saved) whatever
