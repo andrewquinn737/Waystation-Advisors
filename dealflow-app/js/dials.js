@@ -2535,7 +2535,8 @@ async function loadDials() {
   loadFollowups(currentListId);
 }
 
-// Follow-up progress: a company counts once it has been dialed on 2+ different days (a same-day redial is not a follow-up).
+// Follow-up progress: a company counts once it has been dialed on 2+ different days (a same-day redial is not a follow-up),
+// or once it has an intro call or a "not interested" (nothing left to follow up).
 // Lists belong to one rep, so the calls this rep can read are the list's calls.
 let followupIds = new Set(), followupListId = null;
 async function loadFollowups(listId) {
@@ -2558,7 +2559,9 @@ async function loadFollowups(listId) {
 function followupBarHTML() {
   const m = dials.length;
   if (followupListId !== currentListId || !m) return `<div id="followupProgress"></div>`;
-  const n = dials.filter((d) => followupIds.has(d.id)).length, pct = Math.round((n / m) * 100);
+  // An intro call or a "not interested" settles the company: it needs no follow-up, so it counts as done.
+  const settled = (d) => ["intro_call_scheduled", "not_interested"].includes(d.contact_status);
+  const n = dials.filter((d) => followupIds.has(d.id) || settled(d)).length, pct = Math.round((n / m) * 100);
   return `<div id="followupProgress" class="list-progress-second">
     <div class="list-progress-top"><span class="list-progress-text">${n} of ${m} followed up</span></div>
     <div class="list-progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="${m}" aria-valuenow="${n}" aria-label="${n} of ${m} followed up"><div class="list-progress-fill list-progress-fill-second" style="width:${pct}%"></div></div>
