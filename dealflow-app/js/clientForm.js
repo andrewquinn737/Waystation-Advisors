@@ -226,6 +226,10 @@ export function buildEditableSections(client, { brokers = [] } = {}) {
           <textarea id="f_looking_for">${escapeHtml(client.looking_for || "")}</textarea>
           <label for="f_other_notes">Other notes</label>
           <textarea id="f_other_notes">${escapeHtml(client.other_notes || "")}</textarea>
+          <label for="f_bio">Client bio</label>
+          <textarea id="f_bio" placeholder="Who this buyer is, in a few plain sentences. Reps see it while calling.">${escapeHtml(client.bio || "")}</textarea>
+          <label for="f_faq">FAQ</label>
+          <textarea id="f_faq" placeholder="Questions owners ask, with the answers reps should give.">${escapeHtml(client.faq || "")}</textarea>
         </div>
       </div>
     `;
@@ -348,6 +352,8 @@ export function collectFormData(container, clientType) {
     const max = container.querySelector("#f_money_max").value;
     data.money_to_spend_min = min === "" ? null : Number(min);
     data.money_to_spend_max = max === "" ? null : Number(max);
+    data.bio = container.querySelector("#f_bio")?.value.trim() || null;
+    data.faq = container.querySelector("#f_faq")?.value.trim() || null;
     // Seller-only columns — explicitly nulled rather than left untouched, so
     // switching company-details data never lingers on a client that no
     // longer has anywhere in the UI to show or edit it. intended_buyer_id
