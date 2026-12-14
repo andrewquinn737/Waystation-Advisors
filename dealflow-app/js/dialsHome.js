@@ -10,6 +10,7 @@ const PAGE = 100; // rows rendered per group before "Show more"
 const $ = (id) => document.getElementById(id);
 const KIND = { call: "Call", call_company: "Call company line", linkedin: "LinkedIn", reply: "Reply" };
 const CALL_KINDS = ["call", "call_company"];
+const STEP = { call: "Call mobile", call_company: "Call company line", linkedin: "LinkedIn", email: "Email", followup_email: "Follow-up email", reply: "Reply" };
 const DO = { call: "Call", call_company: "Call the office", linkedin: "Connect on LinkedIn", reply: "Answer their email" };
 const validTz = (z) => { try { new Intl.DateTimeFormat("en-CA", { timeZone: z }); return true; } catch { return false; } };
 const localDate = (tz) => new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(new Date());
@@ -26,6 +27,7 @@ const GROUPS = [
   { n: 7, label: "No Response" },
   { n: 8, label: "In sequence" }, // emailing or in the 3-step call follow-up; nothing due yet (shows the next step + date)
   { n: 10, label: "Dead Number" }, { n: 11, label: "Not Interested" },
+  { n: 9, label: "Finished numbers" }, // no response after the mobile twice + the company line once: gray, at the very bottom
 ];
 const byName = (a, b) => (a.d.company_name || a.d.full_name || "").localeCompare(b.d.company_name || b.d.full_name || "", undefined, { sensitivity: "base" });
 const byCallback = (a, b) => (a.d.callback_at ? Date.parse(a.d.callback_at) : Infinity) - (b.d.callback_at ? Date.parse(b.d.callback_at) : Infinity) || byName(a, b);
@@ -112,12 +114,28 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
     callback: { rank: 5, key: "callback", label: "Callback" },
     wait: { rank: 6, key: "wait", label: "No need to call" }, // called already; the next round is not due yet (or the sequence is finished)
     done: { rank: 7, key: "done", label: "Calls complete" }, // not interested / unable to contact
+    finished: { rank: 8, key: "finished", label: "Finished numbers" }, // no response, every number tried: the bottom of the sheet
   };
   function tasksByDial() {
     if (!tagIdx) { tagIdx = new Map(); for (const t of tasks) (tagIdx.get(t.dial_id) || tagIdx.set(t.dial_id, []).get(t.dial_id)).push(t); }
     return tagIdx;
   }
   const sameLocalDay = (ms) => new Date(ms).toLocaleDateString("en-CA", { timeZone: tz }) === localDate(tz);
+  // Finished numbers: no response after the mobile twice and the company line once (only one number on file: that number twice).
+  function isFinished(d) {
+    if (d.contact_status !== "no_response" || !d._calls) return false;
+    const { mob, co } = d._calls, hasM = !!d.mobile_phone, hasC = !!d.company_phone;
+    if (hasM && hasC) return mob >= 2 && co >= 1;
+    return hasM ? mob >= 2 : hasC ? co >= 2 : false;
+  }
+  // No Response with nothing scheduled: the next number still owed a call, 2 days after the last call.
+  function nextUnscheduled(d) {
+    const { mob, co } = d._calls, hasM = !!d.mobile_phone, hasC = !!d.company_phone;
+    const kind = hasM && mob < 2 ? "call" : hasC && co < (hasM ? 1 : 2) ? "call_company" : hasM ? "call" : "call_company"; // mobile, mobile, then the office
+    const last = d.last_called_at ? Date.parse(d.last_called_at) : NaN;
+    const due = isNaN(last) ? localDate(tz) : new Date(last + 2 * 86400000).toLocaleDateString("en-CA", { timeZone: tz });
+    return { kind, due_on: due };
+  }
   function tagFor(d) {
     const st = d.contact_status || "uncontacted", ts = tasksByDial().get(d.id) || [], today = localDate(tz);
     const callTask = ts.find((t) => CALL_KINDS.includes(t.kind)) || null;
@@ -140,8 +158,14 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
     const g = groupFor(d), next = nextByDial.get(d.id);
     if (g === 4 || g === 5) return { ...(g === 4 ? TAGS.intro : TAGS.callback), ...base, sub: d.callback_at ? callbackText(d.callback_at).text : "" };
     if (g === 7 || g === 8) {
-      const when = next?.due_on ? new Date(next.due_on + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "";
-      return { ...TAGS.wait, ...base, sub: when ? `next ${when}` : "" };
+      if (g === 7 && isFinished(d)) return { ...TAGS.finished, ...base, callable: false };
+      const step = next || (g === 7 && d._calls ? nextUnscheduled(d) : null);
+      if (!step) return { ...TAGS.wait, ...base };
+      const label = STEP[step.kind] || "Next step";
+      // Due today or earlier: back to the top of the sheet as a call to make now, on the number that is owed.
+      if (!next && step.due_on <= localDate(tz)) return { ...TAGS.today, ...base, callKind: step.kind, callable: true, label: "Call today", sub: label };
+      const when = new Date(step.due_on + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" });
+      return { ...TAGS.wait, ...base, label, sub: when };
     }
     if (g === 10 || g === 11) return { ...TAGS.done, ...base, sub: g === 11 ? "Not interested" : "Unable to contact" };
     return { ...TAGS.whenever, ...base };
@@ -360,6 +384,7 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
     refreshFollowups: loadFollowups,
     renderSheet,
     tagFor,
+    isFinished,
     renderScope,
     clearScope: () => setScope(""), // the warning belongs to the call sheet: gone while searching / selecting / listing every company
     // Autodial's running order: the call-ready rows of Past due, Due today and Not called yet, in the order shown on the sheet
