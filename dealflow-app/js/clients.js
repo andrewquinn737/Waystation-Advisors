@@ -1212,6 +1212,7 @@ function buildClientViewHTML(client) {
     ${isBuyer ? rf("EBITDA range desired", priceRangeDisplay(client)) : ""}
     ${rf(lookingForLabel(client.client_type), client.looking_for)}
     ${rf("Notes", client.other_notes)}
+    ${isBuyer ? rf("Client bio", client.bio) + rf("FAQ", client.faq) : ""}
   `;
 }
 

@@ -3,7 +3,7 @@ import { supabase } from "./supabaseClient.js";
 import { requireSession, showError } from "./auth.js";
 import { STATES, escapeHtml, defaultClient, stateOptionsHTML, stateToCode } from "./clientForm.js";
 import { buildIntroCallFormHTML, wireIntroCallForm } from "./introCall.js";
-import { buildSmsHref, rfContact, contactActionIcons, stopContactActionPropagation, wireQuickSendButtons, locationPinLink, buildPhoneNumbersHTML } from "./contactIcons.js";
+import { buildSmsHref, canTextDial, rfContact, contactActionIcons, stopContactActionPropagation, wireQuickSendButtons, locationPinLink, buildPhoneNumbersHTML } from "./contactIcons.js";
 import {
   wireAdvancedSettingsPopup,
   resolvePersonalizedEmailBody,
@@ -692,6 +692,8 @@ function placeCall(dial, phone, method) {
   }
   startCall({
     dial, phone, method, profile,
+    getAbout: () => ensureBuyerAbout(dial.list_id),
+    text: { phone, allowed: () => canTextDial(dials.find((x) => x.id === dial.id) || dial) },
     onDialed: () => { countCallTry(dial, phone, method); markUnlogged(dial); return autoMarkContacted(dial, method); },
     needsOutcome: () => unlogged?.id === dial.id,
     onSummary: () => { if (currentDial?.id === dial.id) loadDialTranscript(); },
@@ -2547,12 +2549,28 @@ function sortByTag(list) {
   const rank = new Map(list.map((d) => [d.id, home.tagFor(d).rank]));
   return list.slice().sort((a, b) => rank.get(a.id) - rank.get(b.id) || byOwnerName(a, b));
 }
+// List progress: "N of M called". A dial counts as called once it has a call time or any outcome.
+let onlyUncalled = false;
+const isCalled = (d) => !!d.last_called_at || (d.contact_status || "uncontacted") !== "uncontacted";
+function listProgressHTML() {
+  if (searchPoolActive || !currentListId || !dials.length) return "";
+  const m = dials.length, n = dials.filter(isCalled).length, pct = Math.round((n / m) * 100);
+  return `<div class="list-progress">
+    <div class="list-progress-top"><span class="list-progress-text">${n} of ${m} called</span>
+      <button type="button" class="list-progress-toggle${onlyUncalled ? " active" : ""}" id="notCalledToggle" aria-pressed="${onlyUncalled}">Not called yet</button></div>
+    <div class="list-progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="${m}" aria-valuenow="${n}" aria-label="${n} of ${m} called"><div class="list-progress-fill" style="width:${pct}%"></div></div>
+  </div>`;
+}
+function wireListProgress() {
+  document.getElementById("notCalledToggle")?.addEventListener("click", () => { onlyUncalled = !onlyUncalled; renderDialsTable(); });
+}
 function visibleDials() {
   const q = dialSearchQuery.trim().toLowerCase();
   const qd = searchPhoneDigits(q);
   return sortByTag(dials.filter(
     (d) =>
       !hiddenStatuses.has(d.contact_status || "uncontacted") &&
+      !(onlyUncalled && !searchPoolActive && isCalled(d)) &&
       (!q ||
         (d.full_name || "").toLowerCase().includes(q) ||
         (d.company_name || "").toLowerCase().includes(q) ||
@@ -2611,9 +2629,12 @@ function renderDialsTable() {
   updateProspectCount(visible.length);
 
   if (visible.length === 0) {
-    els.dialsTableWrap.innerHTML = dialSearchQuery.trim()
-      ? `<div class="empty-state">No dials in any tab match "${escapeHtml(dialSearchQuery.trim())}".</div>`
-      : `<div class="empty-state">Every dial in this list is hidden by the status filter above.</div>`;
+    const emptyMsg = dialSearchQuery.trim()
+      ? `No dials in any tab match "${escapeHtml(dialSearchQuery.trim())}".`
+      : onlyUncalled && !searchPoolActive ? "Every contact on this list has been called."
+      : "Every dial in this list is hidden by the status filter above.";
+    els.dialsTableWrap.innerHTML = listProgressHTML() + `<div class="empty-state">${emptyMsg}</div>`;
+    wireListProgress();
     return;
   }
 
@@ -2623,7 +2644,7 @@ function renderDialsTable() {
   // still line up.
   const selectCircleHTML = (d) => `<div class="select-circle ${selectedDialIds.has(d.id) ? "selected" : ""}"></div>`;
 
-  els.dialsTableWrap.innerHTML = `
+  els.dialsTableWrap.innerHTML = listProgressHTML() + `
     <table class="list-table">
       <thead>
         <tr>
@@ -2678,6 +2699,7 @@ function renderDialsTable() {
                   personalizedEmailBody: resolveEmailBody(d),
                   personalizedEmailSubject: resolveEmailSubject(d),
                   personalizedTextingBody: resolvePersonalizedTextingBody(profile, d),
+                  textGate: { allowed: canTextDial(d) },
                 })
           }
         </div>`
@@ -2685,6 +2707,7 @@ function renderDialsTable() {
         .join("")}
     </div>
   `;
+  wireListProgress();
   els.dialsTableWrap.querySelectorAll("[data-index]").forEach((row) => {
     const idx = Number(row.dataset.index);
     const d = visible[idx];
@@ -2773,14 +2796,54 @@ function resolveEmailSubject(dial) {
 // company_name/industry for buyer-sourced clients (clientForm.js's buyer
 // client form has no fields to show them in afterward) — that's a separate,
 // narrower scope than this dial-level change.
+// "What sets them apart" comes from a research pass that writes dials.differentiator. Its evidence column is never shown.
+function differentiatorHTML(dial) {
+  const t = String(dial.differentiator || "").trim();
+  return t ? `<div class="readonly-field dial-differentiator"><div class="rf-value"><strong>What sets them apart:</strong> ${escapeHtml(t)}</div></div>` : "";
+}
+// "About the client": the bio and FAQ of the buyer this list belongs to (dial_lists.buyer_id). Reps cannot read the clients table,
+// so list_buyer_about() answers for lists they can see. Cached per list; hidden when both are empty.
+const buyerAboutCache = new Map(); // list_id -> { bio, faq } | null
+const buyerAboutPending = new Map();
+function ensureBuyerAbout(listId) {
+  if (!listId) return Promise.resolve(null);
+  if (buyerAboutCache.has(listId)) return Promise.resolve(buyerAboutCache.get(listId));
+  if (!buyerAboutPending.has(listId)) {
+    buyerAboutPending.set(listId, (async () => {
+      let v = null;
+      try {
+        const { data, error } = await supabase.rpc("list_buyer_about", { p_list_id: listId });
+        const row = Array.isArray(data) ? data[0] : data;
+        if (!error && row && ((row.bio || "").trim() || (row.faq || "").trim())) v = { bio: (row.bio || "").trim(), faq: (row.faq || "").trim() };
+        if (error) return null; // not cached: try again next time
+      } catch { return null; }
+      buyerAboutCache.set(listId, v);
+      return v;
+    })().finally(() => buyerAboutPending.delete(listId)));
+  }
+  return buyerAboutPending.get(listId);
+}
+function aboutClientHTML(about) {
+  if (!about || (!about.bio && !about.faq)) return "";
+  const part = (label, t) => (t ? `<div class="about-client-part"><div class="rf-label">${escapeHtml(label)}</div><div class="about-client-text">${escapeHtml(t)}</div></div>` : "");
+  return `<details class="about-client"><summary>About the client</summary>${part("Client bio", about.bio)}${part("FAQ", about.faq)}</details>`;
+}
+function fillAboutSlot(dial) {
+  ensureBuyerAbout(dial.list_id).then((about) => {
+    const slot = document.getElementById("dialAboutSlot");
+    if (slot && currentDial?.id === dial.id && about && !slot.firstChild) slot.innerHTML = aboutClientHTML(about);
+  });
+}
 function buildDialViewHTML(dial) {
   return `
     ${rfContact("Email", dial.email, "email", "", resolveEmailBody(dial), resolveEmailSubject(dial))}
-    ${buildPhoneNumbersHTML(dial, null, resolvePersonalizedTextingBody(profile, dial), dial.id)}
+    ${buildPhoneNumbersHTML(dial, null, resolvePersonalizedTextingBody(profile, dial), dial.id, { allowed: canTextDial(dial) })}
     ${rfWebsite("LinkedIn", dial.linkedin)}
     ${rfWebsite("Website", dial.website)}
     ${rf("Industry sector", dial.industry)}
     ${rf("Summary", dial.summary)}
+    ${differentiatorHTML(dial)}
+    <div id="dialAboutSlot">${aboutClientHTML(buyerAboutCache.get(dial.list_id))}</div>
     ${buildCallNotesLiveHTML(dial)}
     ${buildCallbackHTML(dial)}
     ${buildDialTranscriptHTML()}
@@ -3089,6 +3152,7 @@ function renderDialModal() {
 
   const fieldsHTML = dialMode === "edit" || isCreate ? buildDialEditHTML(dial) : buildDialViewHTML(dial);
   els.dialModalBody.innerHTML = fieldsHTML;
+  if (dialMode !== "edit" && !isCreate && dial?.id) fillAboutSlot(dial);
   stopContactActionPropagation(els.dialModalBody);
   wireQuickSendButtons(els.dialModalBody);
 
@@ -4564,6 +4628,7 @@ home = initDialsHome({
   rowIcons: (d) => contactActionIcons({
     dialId: d.id, linkedin: d.linkedin, method: d.mobile_phone ? "mobile" : "company", phone: d.mobile_phone || d.company_phone, email: d.email,
     personalizedEmailBody: resolveEmailBody(d), personalizedEmailSubject: resolveEmailSubject(d), personalizedTextingBody: resolvePersonalizedTextingBody(profile, d),
+    textGate: { allowed: canTextDial(d) },
   }),
   wireIcons: (root) => { stopContactActionPropagation(root); wireQuickSendButtons(root); },
 });

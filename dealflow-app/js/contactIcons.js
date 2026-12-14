@@ -190,6 +190,47 @@ export function buildSmsHref(phone, body) {
   return `sms:${phone}${bodyParam}`;
 }
 
+// Texting an owner goes through the rep's own phone (an sms: link), never through the app's calling line. Cold texts are not
+// allowed, so on dials the Text icon is a button that only works once the owner has shown interest (textGate = { allowed }),
+// and every tap asks first. Clients and team members keep the plain sms: link (no textGate passed).
+export const TEXT_LOCKED_NOTE = "Texting unlocks once the owner shows interest.";
+export const TEXT_OK_STATUSES = ["callback_interested", "intro_call_scheduled"];
+export const canTextDial = (d) => TEXT_OK_STATUSES.includes(d?.contact_status);
+export function textIconHTML(phone, body, textGate) {
+  const cls = "contact-action-btn contact-action-text";
+  if (!textGate) return `<a class="contact-action-btn" href="${escapeHtml(buildSmsHref(phone, body))}" title="Text">${CONTACT_ICONS.sms}</a>`;
+  if (!textGate.allowed) return `<button type="button" class="${cls} is-locked" disabled aria-disabled="true" title="${TEXT_LOCKED_NOTE}" aria-label="Text. ${TEXT_LOCKED_NOTE}">${CONTACT_ICONS.sms}</button>`;
+  return `<button type="button" class="${cls}" data-sms="${escapeHtml(buildSmsHref(phone, body))}" title="Text" aria-label="Text">${CONTACT_ICONS.sms}</button>`;
+}
+export const textLockedNoteHTML = () => `<div class="help-text text-locked-note">${TEXT_LOCKED_NOTE}</div>`;
+
+// Always asks before opening Messages. Resolves to true when the rep chose "Open Messages".
+export function confirmOpenTexts(href) {
+  return new Promise((resolve) => {
+    const wrap = document.createElement("div");
+    wrap.className = "text-confirm-backdrop";
+    wrap.innerHTML = `<div class="text-confirm" role="alertdialog" aria-modal="true" aria-labelledby="textConfirmMsg">
+      <p id="textConfirmMsg">Cold texts aren't allowed. Only text owners who have responded and confirmed interest.</p>
+      <div class="text-confirm-actions"><button type="button" class="btn secondary" data-act="cancel">Cancel</button><button type="button" class="btn" data-act="open">Open Messages</button></div></div>`;
+    const done = (ok) => { document.removeEventListener("keydown", onKey, true); wrap.remove(); if (ok) window.location.href = href; resolve(ok); };
+    const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); done(false); } };
+    wrap.addEventListener("click", (e) => { const a = e.target.closest("[data-act]"); if (a) done(a.dataset.act === "open"); else if (e.target === wrap) done(false); });
+    document.addEventListener("keydown", onKey, true);
+    document.body.appendChild(wrap);
+    wrap.querySelector('[data-act="cancel"]').focus();
+  });
+}
+// One page-wide handler (capture phase, so a row's own click handling never swallows it).
+if (typeof document !== "undefined" && !window.__textConfirmWired) {
+  window.__textConfirmWired = true;
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest?.(".contact-action-text[data-sms]");
+    if (!b) return;
+    e.preventDefault(); e.stopPropagation();
+    confirmOpenTexts(b.dataset.sms);
+  }, true);
+}
+
 // Small pin icon shown next to a dial/client's location — opens that
 // city/state in Google Maps in a new tab. Returns "" if there's no city/state
 // to map. `extraClass` (optional) adds a modifier class for contexts that
@@ -236,11 +277,11 @@ export function rfContact(label, value, kind, extra = "", personalizedEmailBody,
 // rfContact's comment above. `personalizedTextingBody` (optional) — same
 // resolved text for either number (the template doesn't vary by which phone
 // it's sent to), see buildPhoneNumbersHTML's own comment.
-function phoneNumberRow(number, kind, extra = "", personalizedTextingBody, callDialId, method) {
+function phoneNumberRow(number, kind, extra = "", personalizedTextingBody, callDialId, method, textGate) {
   return `
     <div class="rf-value-row" style="margin-bottom: 8px;">
       <div class="rf-value">${escapeHtml(formatPhoneDisplay(number))} <span class="help-text" style="display:inline;">(${kind})</span></div>
-      ${contactActionIcons({ phone: number, extra, personalizedTextingBody, dialId: callDialId, method })}
+      ${contactActionIcons({ phone: number, extra, personalizedTextingBody, dialId: callDialId, method, textGate })}
     </div>`;
 }
 
@@ -258,17 +299,18 @@ function phoneNumberRow(number, kind, extra = "", personalizedTextingBody, callD
 // icon's message body on BOTH numbers (mobile and company) instead of
 // leaving it blank. Omitted everywhere else, same as
 // personalizedEmailBody/-Subject on rfContact above.
-export function buildPhoneNumbersHTML(entity, extraFor, personalizedTextingBody, callDialId) {
+export function buildPhoneNumbersHTML(entity, extraFor, personalizedTextingBody, callDialId, textGate) {
   const rows = [];
   // mobile_phone_unsure (dials only — see rowsToDials in js/dials.js): a
   // CSV listed the same number as both mobile and company, so it's saved
   // once here but not confirmed as either. Clients never have the flag.
-  if (entity.mobile_phone) rows.push(phoneNumberRow(entity.mobile_phone, entity.mobile_phone_unsure ? "Unsure" : "Mobile", extraFor ? extraFor("mobile") : "", personalizedTextingBody, callDialId, "mobile"));
-  if (entity.company_phone) rows.push(phoneNumberRow(entity.company_phone, "Company", extraFor ? extraFor("company") : "", personalizedTextingBody, callDialId, "company"));
+  if (entity.mobile_phone) rows.push(phoneNumberRow(entity.mobile_phone, entity.mobile_phone_unsure ? "Unsure" : "Mobile", extraFor ? extraFor("mobile") : "", personalizedTextingBody, callDialId, "mobile", textGate));
+  if (entity.company_phone) rows.push(phoneNumberRow(entity.company_phone, "Company", extraFor ? extraFor("company") : "", personalizedTextingBody, callDialId, "company", textGate));
   return `
     <div class="readonly-field">
       <div class="rf-label">Phone numbers</div>
       ${rows.length ? rows.join("") : `<div class="rf-value empty">Not provided</div>`}
+      ${rows.length && textGate && !textGate.allowed ? textLockedNoteHTML() : ""}
     </div>`;
 }
 
@@ -290,10 +332,10 @@ export function buildPhoneNumbersHTML(entity, extraFor, personalizedTextingBody,
 // the "Personalized texting" advanced setting — pre-fills the Text icon's
 // message body the same way. Every other caller (Clients, and Dials' own
 // detail-modal phone rows) omits these, so their output is unchanged.
-export function contactActionIcons({ phone, email, linkedin, personalizedEmailBody, personalizedEmailSubject, personalizedTextingBody, extra = "", dialId, method } = {}) {
+export function contactActionIcons({ phone, email, linkedin, personalizedEmailBody, personalizedEmailSubject, personalizedTextingBody, extra = "", dialId, method, textGate } = {}) {
   const parts = [];
   if (phone) {
-    parts.push(`<a class="contact-action-btn" href="${escapeHtml(buildSmsHref(phone, personalizedTextingBody))}" title="Text">${CONTACT_ICONS.sms}</a>`);
+    parts.push(textIconHTML(phone, personalizedTextingBody, textGate));
     // contact-action-tel: hidden on desktop via CSS (html.is-desktop-device)
     // since a computer can't actually place a phone call through a tel: link.
     // Owner dials (dialId given) place the call inside the app (js/callSession.js, wired in

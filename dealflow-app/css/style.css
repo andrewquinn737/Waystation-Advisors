@@ -2234,3 +2234,29 @@ body.has-power-bar #dialModalBackdrop { padding-bottom: calc(var(--call-bar-h, 0
 /* the bar's chips stay visible while a call still needs its outcome, even with the card open */
 body:has(#dialModalBackdrop:not(.hidden)) .call-panel .call-panel-outcome.needs-outcome .call-outcome-chips,
 body:has(#dialModalBackdrop:not(.hidden)) .call-panel .call-panel-outcome.needs-outcome .call-outcome-label { display: flex; }
+
+/* ---- List progress ("N of M called") + Not called yet filter (js/dials.js) ---- */
+.list-progress { margin: 4px 0 10px; }
+.list-progress-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+.list-progress-text { font-size: 13px; font-weight: 600; color: var(--text); }
+.list-progress-toggle { font: inherit; font-size: 12.5px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
+.list-progress-toggle.active { background: var(--gold-soft); border-color: var(--gold); font-weight: 600; }
+.list-progress-bar { height: 6px; border-radius: 999px; background: var(--border); overflow: hidden; }
+.list-progress-fill { height: 100%; border-radius: 999px; background: var(--gold); transition: width .25s ease; }
+
+/* ---- Text (rep's own phone) ---- */
+.contact-action-btn.contact-action-text { font: inherit; cursor: pointer; }
+.contact-action-btn.is-locked, .call-panel .btn.is-locked { opacity: .4; cursor: not-allowed; }
+.text-locked-note { margin-top: 2px; }
+.text-confirm-backdrop { position: fixed; inset: 0; z-index: 10000; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(0, 0, 0, .45); }
+.text-confirm { width: min(380px, 100%); background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 12px; padding: 18px; box-shadow: 0 10px 30px rgba(0, 0, 0, .25); }
+.text-confirm p { margin: 0 0 14px; font-size: 15px; line-height: 1.45; }
+.text-confirm-actions { display: flex; gap: 8px; justify-content: flex-end; }
+
+/* ---- About the client + differentiator ---- */
+.about-client { margin: 8px 0; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.about-client > summary { cursor: pointer; padding: 8px 12px; font-size: 13px; font-weight: 600; color: var(--text); }
+.about-client-part { padding: 0 12px 10px; }
+.about-client-text { white-space: pre-wrap; font-size: 13.5px; line-height: 1.45; color: var(--text); }
+.call-panel-about { margin: 6px 0; max-height: 30vh; overflow-y: auto; }
+.dial-differentiator .rf-value { line-height: 1.45; }

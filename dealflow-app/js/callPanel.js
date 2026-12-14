@@ -2,6 +2,7 @@
 // mute / open the dial / hang up, and — once the call is over — its summary. It never blocks the
 // page, so the dial can be opened (and its category changed) while the call is running.
 import { escapeHtml } from "./clientForm.js";
+import { buildSmsHref, confirmOpenTexts, TEXT_LOCKED_NOTE } from "./contactIcons.js";
 
 let el = null;
 
@@ -19,7 +20,9 @@ const DEFAULT_OUTCOMES = [["callback_interested", "Talked – interested"], ["bu
 
 // needsOutcome(): true while this call still has no outcome; Close and Next company wait for one then.
 // onSuggest(status | null): called once the call ends, with the outcome the transcript points to (voicemail -> "no_response").
-export function openCallPanel({ name, company, onHangup, onMute, onDtmf, onOutcome, onNext, outcomes, needsOutcome, onSuggest }) {
+// text: { phone, allowed() } adds a Text button (opens the rep's own Messages app after a confirm; only once the owner has shown interest).
+// getAbout(): promise of { bio, faq } for the list's buyer, shown as a collapsible "About the client".
+export function openCallPanel({ name, company, text, getAbout, onHangup, onMute, onDtmf, onOutcome, onNext, outcomes, needsOutcome, onSuggest }) {
   const OUTCOMES = outcomes?.length ? outcomes : DEFAULT_OUTCOMES;
   el?.remove();
   el = document.createElement("div");
@@ -33,6 +36,7 @@ export function openCallPanel({ name, company, onHangup, onMute, onDtmf, onOutco
       <div class="call-panel-who"><strong>${escapeHtml(name || "Call")}</strong>${company ? `<span>${escapeHtml(company)}</span>` : ""}</div>
       <div class="call-panel-meta"><span class="call-panel-state">Preparing…</span><span class="call-panel-timer"></span></div>
     </div>
+    <div class="call-panel-about hidden"></div>
     <div class="call-panel-captions"></div>
     <div class="call-panel-summary hidden"></div>
     <div class="call-panel-warn hidden"></div>
@@ -40,6 +44,7 @@ export function openCallPanel({ name, company, onHangup, onMute, onDtmf, onOutco
     <div class="call-panel-actions">
       <button type="button" class="btn secondary" data-act="mute">Mute</button>
       <button type="button" class="btn secondary" data-act="keypad">Keypad</button>
+      ${text?.phone ? `<button type="button" class="btn secondary call-text-btn" data-act="text">Text</button>` : ""}
       <button type="button" class="btn call-hangup" data-act="hangup">Hang up</button>
     </div>`;
   document.body.appendChild(el);
@@ -78,6 +83,27 @@ export function openCallPanel({ name, company, onHangup, onMute, onDtmf, onOutco
     typed.textContent = digits;
     onDtmf?.(k.dataset.key);
   }));
+  // Text: the rep's own phone, never the calling line. Locked until the owner has shown interest (the outcome can change during the call).
+  const textBtn = el.querySelector('[data-act="text"]');
+  const syncText = () => {
+    if (!textBtn?.isConnected) return;
+    const ok = !!text.allowed?.();
+    textBtn.disabled = !ok; textBtn.classList.toggle("is-locked", !ok);
+    textBtn.title = ok ? "Text" : TEXT_LOCKED_NOTE;
+  };
+  if (textBtn) {
+    syncText();
+    textBtn.addEventListener("click", () => { if (text.allowed?.()) confirmOpenTexts(buildSmsHref(text.phone)); });
+  }
+  const textTimer = textBtn ? setInterval(syncText, 1500) : null;
+  if (getAbout) getAbout().then((a) => {
+    const box = barEl.isConnected && barEl.querySelector(".call-panel-about");
+    if (!box || !a || (!a.bio && !a.faq)) return;
+    const part = (l, t) => (t ? `<div class="about-client-part"><div class="rf-label">${l}</div><div class="about-client-text">${escapeHtml(t)}</div></div>` : "");
+    box.innerHTML = `<details class="about-client"><summary>About the client</summary>${part("Client bio", a.bio)}${part("FAQ", a.faq)}</details>`;
+    box.classList.remove("hidden");
+    syncBar();
+  }).catch(() => {});
   const muteBtn = el.querySelector('[data-act="mute"]');
   const showMuted = () => {
     muteBtn.textContent = muted ? "Unmute" : "Mute";
@@ -155,7 +181,7 @@ export function openCallPanel({ name, company, onHangup, onMute, onDtmf, onOutco
       s.textContent = text; s.classList.remove("hidden");
     },
     close() {
-      clearInterval(timer); ro?.disconnect(); el?.remove(); el = null;
+      clearInterval(timer); clearInterval(textTimer); ro?.disconnect(); el?.remove(); el = null;
       document.body.classList.remove("has-call-bar"); document.documentElement.style.removeProperty("--call-bar-h");
     },
   };
