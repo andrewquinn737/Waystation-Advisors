@@ -1,10 +1,10 @@
 /* Dials home (js/dialsHome.js): status line + one priority call sheet. Mobile first; uses style.css tokens.
    Colour is deliberately quiet: each row is coloured by the dial's own category (status) and each group header has a muted number circle. Meaning is carried by
    the number and the text, so nothing depends on colour. No coloured backgrounds, bands or pills. */
-.dh { --g1: #b8736d; --g2: #bf8b5f; --g3: #7191c2; --g4: #6ea283; --g5: #69a29c; --g6: #b39a5d; --g7: #9097a2; --g8: #8f9fb5; --g9: #a0a7b2; --g10: #a3a3a3; --g11: #adadad;
+.dh { --g1: #b8736d; --g2: #bf8b5f; --g3: #7191c2; --g4: #6ea283; --g5: #69a29c; --g6: #d0672a; --g7: #9097a2; --g8: #8f9fb5; --g9: #a0a7b2; --g10: #a3a3a3; --g11: #adadad;
   display: flex; flex-direction: column; gap: 6px; }
 @media (prefers-color-scheme: dark) {
-  .dh { --g1: #b3736d; --g2: #b88a60; --g3: #7088b5; --g4: #62977a; --g5: #5f9791; --g6: #a89158; --g7: #8a919c; --g8: #75859c; --g9: #7f8793; --g10: #777; --g11: #6e6e6e; }
+  .dh { --g1: #b3736d; --g2: #b88a60; --g3: #7088b5; --g4: #62977a; --g5: #5f9791; --g6: #b8602c; --g7: #8a919c; --g8: #75859c; --g9: #7f8793; --g10: #777; --g11: #6e6e6e; }
 }
 .dh-g1 { --gc: var(--g1); } .dh-g2 { --gc: var(--g2); } .dh-g3 { --gc: var(--g3); } .dh-g4 { --gc: var(--g4); } .dh-g5 { --gc: var(--g5); }
 .dh-g6 { --gc: var(--g6); } .dh-g7 { --gc: var(--g7); } .dh-g8 { --gc: var(--g8); } .dh-g9 { --gc: var(--g9); } .dh-g10 { --gc: var(--g10); } .dh-g11 { --gc: var(--g11); }
@@ -130,5 +130,4 @@
 #dialsTableWrap .list-table td[data-label="Name"] .dial-tag { margin-left: 4px; }
 /* The text block fills the room beside the call/text/email icons, so dials.js can tell whether the tag fits beside the name. */
 #dialsTableWrap .mobile-card .mc-main { flex: 1 1 0; }
-.dial-tag-unlogged { background: #fbd5bd; border-color: #d4621f; color: #7a2c05; font-weight: 600; }
-@media (prefers-color-scheme: dark) { .dial-tag-unlogged { background: #3e1f0e; border-color: #a24c1a; color: #f6ac80; } }
+.dial-tag-unlogged { font-weight: 600; } /* the row itself carries the burnt-orange fill (--status-unlogged-bg) */
