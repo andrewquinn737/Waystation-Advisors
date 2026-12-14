@@ -2532,6 +2532,37 @@ async function loadDials() {
   dials = (data || []).slice().sort((a, b) => (a.full_name || "").localeCompare(b.full_name || "", undefined, { sensitivity: "base" }));
   cacheSet(cacheKey, dials);
   renderDialsTable();
+  loadFollowups(currentListId);
+}
+
+// Follow-up progress: a company counts once it has been dialed on 2+ different days (a same-day redial is not a follow-up).
+// Lists belong to one rep, so the calls this rep can read are the list's calls.
+let followupIds = new Set(), followupListId = null;
+async function loadFollowups(listId) {
+  const days = new Map();
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase.from("calls").select("dial_id, started_at, created_at").eq("list_id", listId).not("dial_id", "is", null).range(from, from + 999);
+    if (error || listId !== currentListId) return;
+    for (const c of data || []) {
+      const at = c.started_at || c.created_at; if (!at) continue;
+      const day = new Date(at).toLocaleDateString("en-CA");
+      (days.get(c.dial_id) || days.set(c.dial_id, new Set()).get(c.dial_id)).add(day);
+    }
+    if (!data || data.length < 1000) break;
+  }
+  followupIds = new Set([...days].filter(([, s]) => s.size >= 2).map(([id]) => id));
+  followupListId = listId;
+  const el = document.getElementById("followupProgress");
+  if (el) el.outerHTML = followupBarHTML();
+}
+function followupBarHTML() {
+  const m = dials.length;
+  if (followupListId !== currentListId || !m) return `<div id="followupProgress"></div>`;
+  const n = dials.filter((d) => followupIds.has(d.id)).length, pct = Math.round((n / m) * 100);
+  return `<div id="followupProgress" class="list-progress-second">
+    <div class="list-progress-top"><span class="list-progress-text">${n} of ${m} followed up</span></div>
+    <div class="list-progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="${m}" aria-valuenow="${n}" aria-label="${n} of ${m} followed up"><div class="list-progress-fill list-progress-fill-second" style="width:${pct}%"></div></div>
+  </div>`;
 }
 
 // Whichever dials in the current tab pass the Categories filter — i.e.
@@ -2564,6 +2595,7 @@ function listProgressHTML() {
     <div class="list-progress-top"><span class="list-progress-text">${n} of ${m} called</span>
       <button type="button" class="list-progress-toggle${onlyUncalled ? " active" : ""}" id="notCalledToggle" aria-pressed="${onlyUncalled}">Not called yet</button></div>
     <div class="list-progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="${m}" aria-valuenow="${n}" aria-label="${n} of ${m} called"><div class="list-progress-fill" style="width:${pct}%"></div></div>
+    ${followupBarHTML()}
   </div>`;
 }
 function wireListProgress() {
