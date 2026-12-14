@@ -97,6 +97,11 @@ const CONTACT_STATUSES = [
   { value: "callback_interested", label: "Callback, interested", bg: "var(--status-callback-bg)", border: "var(--status-callback-border)", dot: "var(--status-callback-dot)" },
   { value: "intro_call_scheduled", label: "Accepted intro call", bg: "var(--status-scheduled-bg)", border: "var(--status-scheduled-border)", dot: "var(--status-scheduled-dot)" },
 ];
+// A row that was dialed but has no outcome picked yet gets its own burnt-orange fill, so it stands out from No Response.
+const UNLOGGED_COLORS = { bg: "var(--status-unlogged-bg)", border: "var(--status-unlogged-border)" };
+function rowColors(d) {
+  return (d.contact_status || "uncontacted") === "uncontacted" && d.last_called_at ? UNLOGGED_COLORS : statusInfo(d.contact_status);
+}
 function statusInfo(value) {
   return CONTACT_STATUSES.find((s) => s.value === value) || CONTACT_STATUSES[0];
 }
@@ -2660,7 +2665,7 @@ function renderDialsTable() {
         ${visible
           .map(
             (d, i) => `
-          <tr class="clickable-row" role="button" tabindex="0" data-index="${i}" style="background:${statusInfo(d.contact_status).bg};">
+          <tr class="clickable-row" role="button" tabindex="0" data-index="${i}" style="background:${rowColors(d).bg};">
             ${selectMode ? `<td>${selectCircleHTML(d)}</td>` : ""}
             <td data-label="Name">${escapeHtml(dialDisplayName(d))} ${tagPillHTML(d)}</td>
             <td class="muted" data-label="Company">${escapeHtml(d.company_name || "—")}${searchPoolActive ? ` <span class="search-tab-tag">${escapeHtml(searchTabName(d))}</span>` : ""}</td>
@@ -2681,7 +2686,7 @@ function renderDialsTable() {
       ${visible
         .map(
           (d, i) => `
-        <div class="mobile-card clickable-row" role="button" tabindex="0" data-index="${i}" style="background:${statusInfo(d.contact_status).bg}; border-color:${statusInfo(d.contact_status).border};">
+        <div class="mobile-card clickable-row" role="button" tabindex="0" data-index="${i}" style="background:${rowColors(d).bg}; border-color:${rowColors(d).border};">
           <div class="mc-main">
             <div class="mc-name mc-name-tag"><span class="mc-name-text">${escapeHtml(dialDisplayName(d))}</span>${tagPillHTML(d)}</div>
             <div class="mc-sub">${escapeHtml(dialCompanyAndLocation(d))}${searchPoolActive ? ` <span class="search-tab-tag">${escapeHtml(searchTabName(d))}</span>` : ""}</div>
@@ -3474,7 +3479,7 @@ function powerPhone(d) {
 }
 const powerCanCall = (d) => !!powerPhone(d) && POWER_STATUSES.includes(d.contact_status || "uncontacted");
 // ...and only from the top three tags: a company that was already rung twice (No need to call) or is complete is never picked.
-const powerOk = (d) => powerCanCall(d) && !(home?.tagFor && [0, 4, 5, 6, 7].includes(home.tagFor(d).rank)); // never a call still waiting for its outcome
+const powerOk = (d) => powerCanCall(d) && !(home?.tagFor && [4, 5, 5.5, 6, 7].includes(home.tagFor(d).rank)); // never a call still waiting for its outcome
 
 function powerNextDial(afterId) {
   const live = liveCallQueue().filter((x) => powerCanCall(x.d) && !runOrder.visited.has(x.d.id));

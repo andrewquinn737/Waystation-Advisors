@@ -20,9 +20,10 @@ const dayDiff = (a, b) => Math.round((Date.parse(a) - Date.parse(b)) / 86400000)
 // n is the internal group id (CSS stripe colour); the number on screen is the position in the list this person sees.
 // Busy callbacks share "Callback - Interested"; a finished sequence shares "No Response". "In sequence" (emailing / waiting on a later call step) is shown to everyone, so no company on a tab is ever hidden.
 const GROUPS = [
-  { n: 6, label: "No outcome logged" }, // called, but nobody picked how it went: log it first (not part of Autodial's queue)
   { n: 1, label: "Overdue Calls" }, { n: 2, label: "Call Today" }, { n: 3, label: "Call Whenever" }, { n: 4, label: "Intro Calls" },
-  { n: 5, label: "Callback - Interested" }, { n: 7, label: "No Response" },
+  { n: 5, label: "Callback - Interested" },
+  { n: 6, label: "No outcome logged" }, // called, but nobody picked how it went (not part of Autodial's queue); sits with No Response
+  { n: 7, label: "No Response" },
   { n: 8, label: "In sequence" }, // emailing or in the 3-step call follow-up; nothing due yet (shows the next step + date)
   { n: 10, label: "Dead Number" }, { n: 11, label: "Not Interested" },
 ];
@@ -103,7 +104,7 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
   // The Dials page is one plain alphabetical sheet; every row carries one of these tags and the sheet is ordered by tag first
   // (Overdue, Call today, Call whenever, ...), then by name. The Powerdialer / Autodial only ever work the first three.
   const TAGS = {
-    unlogged: { rank: 0, key: "unlogged", label: "No outcome logged" }, // called, nobody picked how it went: sorted first, never auto-dialed
+    unlogged: { rank: 5.5, key: "unlogged", label: "No outcome logged" }, // called, nobody picked how it went: sorted just above No Response, never auto-dialed
     overdue: { rank: 1, key: "overdue", label: "Overdue" },
     today: { rank: 2, key: "today", label: "Call today" },
     whenever: { rank: 3, key: "whenever", label: "Call whenever" },
