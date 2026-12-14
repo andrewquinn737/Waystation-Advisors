@@ -121,7 +121,7 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
     const st = d.contact_status || "uncontacted", ts = tasksByDial().get(d.id) || [], today = localDate(tz);
     const callTask = ts.find((t) => CALL_KINDS.includes(t.kind)) || null;
     const base = { callKind: callTask?.kind || null, callable: !ts.length || !!callTask };
-    if (st === "uncontacted" && d.last_called_at) return { ...TAGS.unlogged, ...base, sub: "pick how it went" };
+    if (st === "uncontacted" && d.last_called_at) return { ...TAGS.unlogged, ...base, label: "Called", sub: "No outcome logged" };
     if (ts.length) {
       const late = ts.some((t) => t.due_on && t.due_on < today);
       const t = { ...(late ? TAGS.overdue : TAGS.today), ...base };
