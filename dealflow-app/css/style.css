@@ -2247,6 +2247,8 @@ body:has(#dialModalBackdrop:not(.hidden)) .call-panel .call-panel-outcome.needs-
 .list-progress-toggle.active { background: var(--gold-soft); border-color: var(--gold); font-weight: 600; }
 .list-progress-bar { height: 6px; border-radius: 999px; background: var(--border); overflow: hidden; }
 .list-progress-fill { height: 100%; border-radius: 999px; background: var(--gold); transition: width .25s ease; }
+.list-progress-second { margin-top: 8px; }
+.list-progress-fill-second { background: var(--status-scheduled-dot); }
 
 /* ---- Text (rep's own phone) ---- */
 .contact-action-btn.contact-action-text { font: inherit; cursor: pointer; }
