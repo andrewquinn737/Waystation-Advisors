@@ -100,6 +100,7 @@ const CONTACT_STATUSES = [
 // A row that was dialed but has no outcome picked yet gets its own burnt-orange fill, so it stands out from No Response.
 const UNLOGGED_COLORS = { bg: "var(--status-unlogged-bg)", border: "var(--status-unlogged-border)" };
 function rowColors(d) {
+  if (home?.isFinished?.(d)) return statusInfo("unable_to_contact"); // Finished numbers: gray, like the other finished rows
   return (d.contact_status || "uncontacted") === "uncontacted" && d.last_called_at ? UNLOGGED_COLORS : statusInfo(d.contact_status);
 }
 function statusInfo(value) {
@@ -2540,21 +2541,26 @@ async function loadDials() {
 // Lists belong to one rep, so the calls this rep can read are the list's calls.
 let followupIds = new Set(), followupListId = null;
 async function loadFollowups(listId) {
-  const days = new Map();
+  const days = new Map(), perNumber = new Map();
   for (let from = 0; ; from += 1000) {
-    const { data, error } = await supabase.from("calls").select("dial_id, started_at, created_at").eq("list_id", listId).not("dial_id", "is", null).range(from, from + 999);
+    const { data, error } = await supabase.from("calls").select("dial_id, to_number, started_at, created_at").eq("list_id", listId).not("dial_id", "is", null).range(from, from + 999);
     if (error || listId !== currentListId) return;
     for (const c of data || []) {
       const at = c.started_at || c.created_at; if (!at) continue;
       const day = new Date(at).toLocaleDateString("en-CA");
       (days.get(c.dial_id) || days.set(c.dial_id, new Set()).get(c.dial_id)).add(day);
+      (perNumber.get(c.dial_id) || perNumber.set(c.dial_id, []).get(c.dial_id)).push(phoneDigits(c.to_number));
     }
     if (!data || data.length < 1000) break;
   }
   followupIds = new Set([...days].filter(([, s]) => s.size >= 2).map(([id]) => id));
   followupListId = listId;
-  const el = document.getElementById("followupProgress");
-  if (el) el.outerHTML = followupBarHTML();
+  // How many times each of the company's numbers has been dialed: drives Finished numbers and the next step on No Response rows.
+  for (const d of dials) {
+    const nums = perNumber.get(d.id) || [], mob = phoneDigits(d.mobile_phone), co = phoneDigits(d.company_phone);
+    d._calls = { mob: mob ? nums.filter((n) => n === mob).length : 0, co: co ? nums.filter((n) => n === co).length : 0 };
+  }
+  renderDialsTable();
 }
 function followupBarHTML() {
   const m = dials.length;
