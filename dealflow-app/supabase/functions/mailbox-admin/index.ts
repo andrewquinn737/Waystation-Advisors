@@ -14,6 +14,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { imapConnect, imapLogin, imapLogout, imapAuthXoauth2 } from "./imap.ts";
 import { usesMsOauth, getMsToken, xoauth2String } from "../_shared/msOauth.ts";
+import { usesGoogleOauth, googleXoauth, googleMailboxProblem } from "../_shared/googleOauth.ts";
 import { getMailboxPassword, setMailboxPassword } from "../_shared/mailboxSecret.ts";
 import { hostIsPrivate, isIpLiteral } from "../_shared/hostGuard.ts";
 
@@ -120,14 +121,15 @@ const imapBlockedByMicrosoft = (host: string, err: string) => isMicrosoftHost(ho
 
 // SMTP (sending) must work. IMAP (reading) must work too, except on Microsoft 365 where a blocked IMAP login is accepted.
 async function verifyCredentials(r: any): Promise<string | null> {
+  const google = usesGoogleOauth(r);
   try {
-    await withTimeout(smtpAuthCheck(r.smtp_host, r.smtp_port, r.username, r.password), 20000, "SMTP login");
+    await withTimeout(smtpAuthCheck(r.smtp_host, r.smtp_port, r.username, r.password, google ? await googleXoauth(r) : undefined), 20000, "SMTP login");
   } catch (e) {
     return "SMTP: " + String(e).replace(/^Error: /, "");
   }
   try {
     const c = await withTimeout(imapConnect(r.imap_host, r.imap_port), 12000, "Connecting to the IMAP server");
-    try { await withTimeout(imapLogin(c, r.username, r.password), 12000, "IMAP login"); } finally { await imapLogout(c); }
+    try { await withTimeout(google ? imapAuthXoauth2(c, await googleXoauth(r)) : imapLogin(c, r.username, r.password), 12000, "IMAP login"); } finally { await imapLogout(c); }
   } catch (e) {
     const m = String(e).replace(/^Error: /, "");
     if (imapBlockedByMicrosoft(r.imap_host, m)) return null;
@@ -198,7 +200,7 @@ async function bulkUpsert(ctx: Ctx, body: any) {
   }
 
   const profiles = await loadProfiles(admin);
-  const { data: existingRows } = await admin.from("email_accounts").select("id, email_address, owner_id, needs_assignment, source, imap_host, imap_port, smtp_host, smtp_port, password");
+  const { data: existingRows } = await admin.from("email_accounts").select("id, email_address, owner_id, needs_assignment, source, imap_host, imap_port, smtp_host, smtp_port, password, auth_method");
   const existing = new Map<string, any>((existingRows || []).map((r: any) => [String(r.email_address).toLowerCase(), r]));
   const actor = ctx.actorId ? profiles.find((p) => p.id === ctx.actorId) : profiles.find((p) => p.role === "admin");
 
@@ -217,16 +219,24 @@ async function bulkUpsert(ctx: Ctx, body: any) {
     seen.add(email);
     const prev = existing.get(email);
     const password = typeof r.password === "string" ? r.password : "";
-    if (!prev && !password) return fail("password is required for a new mailbox.");
+    // auth_method "google_oauth" = no password, the CRM signs in through the Google service account
+    const wanted = str(r.auth_method);
+    if (wanted && wanted !== "google_oauth" && wanted !== "password") return fail("auth_method must be 'password' or 'google_oauth'.");
+    const google = wanted ? wanted === "google_oauth" : !!prev && usesGoogleOauth(prev) && !password;
+    if (google && password) return fail("Give either a password or auth_method 'google_oauth', not both.");
+    if (!google && !password && (!prev || usesGoogleOauth(prev))) return fail("password is required for a new mailbox.");
     if (password.length > 500) return fail("password is too long.");
     const display_name = str(r.display_name).slice(0, 120);
     const username = str(r.username) || email;
     if (username.length > 254) return fail("username is too long.");
 
     const v: any = { email, password, display_name, username, prev };
+    if (google) v.auth_method = "google_oauth";
+    else if (password && prev && usesGoogleOauth(prev)) v.auth_method = "password";
+    if (r.send_paused_reason !== undefined) v.send_paused_reason = str(r.send_paused_reason).slice(0, 200) || null;
     // provider / hosts
     let preset: any = null;
-    const providerWanted = str(r.provider).toLowerCase();
+    const providerWanted = google ? "google" : str(r.provider).toLowerCase();
     if (providerWanted) {
       preset = PRESETS[providerWanted];
       if (!preset) return fail("provider must be 'microsoft' or 'google'.");
@@ -255,6 +265,10 @@ async function bulkUpsert(ctx: Ctx, body: any) {
     if (imap_port !== undefined && imap_port !== "") v.imap_port = Number(imap_port);
     if (smtp_port !== undefined && smtp_port !== "") v.smtp_port = Number(smtp_port);
     if (!prev) { v.imap_port ??= 993; v.smtp_port ??= preset?.smtp_port ?? 465; }
+    if (google) {
+      const bad = googleMailboxProblem({ email_address: email, username, imap_host: v.imap_host, smtp_host: v.smtp_host });
+      if (bad) return fail(bad);
+    }
     // hosts: allowlist + no private addresses (checked whenever a host is new or changing)
     for (const [k, h, was] of [["imap_host", v.imap_host, prev?.imap_host], ["smtp_host", v.smtp_host, prev?.smtp_host]] as const) {
       if (h && String(h).toLowerCase() !== String(was || "").toLowerCase()) {
@@ -268,7 +282,7 @@ async function bulkUpsert(ctx: Ctx, body: any) {
         (v.smtp_host && v.smtp_host.toLowerCase() !== String(prev.smtp_host).toLowerCase()) ||
         (v.imap_port !== undefined && v.imap_port !== Number(prev.imap_port)) ||
         (v.smtp_port !== undefined && v.smtp_port !== Number(prev.smtp_port));
-      if (changed && !password) return fail("Changing the IMAP/SMTP host or port needs the password in the same request.");
+      if (changed && !password && !google) return fail("Changing the IMAP/SMTP host or port needs the password in the same request.");
     }
 
     if (r.daily_send_limit !== undefined && r.daily_send_limit !== null && r.daily_send_limit !== "") {
@@ -327,7 +341,7 @@ async function bulkUpsert(ctx: Ctx, body: any) {
     let verified: boolean | null = null;
     if (v.verify) {
       const pass = v.password || (v.prev ? await getMailboxPassword(admin, { id: v.prev.id, password: v.prev.password }) : "");
-      const full = { imap_host: v.imap_host, imap_port: v.imap_port, smtp_host: v.smtp_host, smtp_port: v.smtp_port, username: v.username, password: pass };
+      const full = { imap_host: v.imap_host, imap_port: v.imap_port, smtp_host: v.smtp_host, smtp_port: v.smtp_port, username: v.username, password: pass, email_address: v.email, auth_method: v.auth_method };
       if (v.prev && (!full.imap_host || !full.smtp_host || !full.imap_port || !full.smtp_port)) {
         const { data: cur } = await admin.from("email_accounts").select("imap_host, imap_port, smtp_host, smtp_port").eq("id", v.prev.id).maybeSingle();
         Object.assign(full, { imap_host: full.imap_host || cur?.imap_host, imap_port: full.imap_port || cur?.imap_port, smtp_host: full.smtp_host || cur?.smtp_host, smtp_port: full.smtp_port || cur?.smtp_port });
@@ -338,7 +352,7 @@ async function bulkUpsert(ctx: Ctx, body: any) {
     }
 
     const fields: any = { username: v.username, source: "api", needs_assignment: v.needs, owner_id: v.owner.id };
-    for (const k of ["imap_host", "imap_port", "smtp_host", "smtp_port", "daily_send_limit", "mandate", "sync_enabled"]) if (v[k] !== undefined) fields[k] = v[k];
+    for (const k of ["imap_host", "imap_port", "smtp_host", "smtp_port", "daily_send_limit", "mandate", "sync_enabled", "auth_method", "send_paused_reason"]) if (v[k] !== undefined) fields[k] = v[k];
     if (v.display_name) fields.label = v.display_name;
     if (verified !== null) fields.credentials_verified = verified;
     else if (v.password) fields.credentials_verified = null; // new password, unverified
@@ -353,7 +367,7 @@ async function bulkUpsert(ctx: Ctx, body: any) {
         const ins = { label: v.display_name || v.email, sync_enabled: false, ...fields, email_address: v.email };
         const { data: created, error } = await admin.from("email_accounts").insert(ins).select("id").single();
         if (error) throw new Error(error.message);
-        await setMailboxPassword(admin, created.id, v.password);
+        if (v.password) await setMailboxPassword(admin, created.id, v.password);
         results[i] = { ...base, status: "created", verified };
       }
     } catch (e) {
@@ -495,20 +509,21 @@ async function checkOne(ctx: Ctx, id: string) {
   if (!a) return { ok: false, account_id: id, error: "No such mailbox." };
   for (const h of [a.imap_host, a.smtp_host]) if (await hostIsPrivate(h)) return { ok: false, account_id: id, error: "Mailbox host is private or local; blocked." };
   const password = await getMailboxPassword(ctx.admin, a);
-  const ms = usesMsOauth(a);
+  const ms = usesMsOauth(a), google = usesGoogleOauth(a);
   const scrub = (m: string) => (password ? m.split(password).join("***") : m).replace(/^Error: /, "");
-  const out: any = { ok: true, account_id: id, email: a.email_address, method: ms ? "ms_oauth" : "password", imap: { ok: true }, smtp: { ok: true } };
+  const out: any = { ok: true, account_id: id, email: a.email_address, method: google ? "google_oauth" : ms ? "ms_oauth" : "password", imap: { ok: true }, smtp: { ok: true } };
   try {
     const c = await withTimeout(imapConnect(a.imap_host, a.imap_port), 12000, "Connecting to the IMAP server");
     try {
-      if (ms) await withTimeout(imapAuthXoauth2(c, xoauth2String(a.username, await getMsToken(a.username))), 15000, "IMAP OAuth login");
+      if (google) await withTimeout(imapAuthXoauth2(c, await googleXoauth(a)), 15000, "IMAP Google login");
+      else if (ms) await withTimeout(imapAuthXoauth2(c, xoauth2String(a.username, await getMsToken(a.username))), 15000, "IMAP OAuth login");
       else if (!password) throw new Error("No password stored for this mailbox.");
       else await withTimeout(imapLogin(c, a.username, password), 12000, "IMAP login");
     } finally { await imapLogout(c); }
   } catch (e) { out.imap = { ok: false, error: scrub(String(e)) }; }
   try {
-    if (!password) throw new Error("No password stored for this mailbox.");
-    await withTimeout(smtpAuthCheck(a.smtp_host, a.smtp_port, a.username, password), 20000, "SMTP login");
+    if (!google && !password) throw new Error("No password stored for this mailbox.");
+    await withTimeout(smtpAuthCheck(a.smtp_host, a.smtp_port, a.username, password, google ? await googleXoauth(a) : undefined), 20000, "SMTP login");
   } catch (e) {
     out.smtp = { ok: false, error: scrub(String(e)) };
     if (ms) {   // password SMTP refused: try XOAUTH2 SMTP
