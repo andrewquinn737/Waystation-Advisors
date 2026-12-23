@@ -26,7 +26,7 @@ jobs:
         run: grep -q 'HOST === "andrewquinn737.github.io"' dealflow-app/js/config.js
       - name: Site files (no server code)
         run: |
-          mkdir site && cp -R dealflow-app/. site/ && rm -rf site/supabase site/waproject
+          mkdir site && cp -R dealflow-app/. site/ && rm -rf site/supabase
           touch site/.nojekyll
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

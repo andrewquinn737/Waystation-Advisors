@@ -27,10 +27,10 @@ TABLES = ["teams", "profiles", "team_lead_teams", "dial_lists", "email_accounts"
           "buyers", "sellers", "deals", "commissions", "subscription_payments", "intro_call_log", "call_status_changes",
           "calls", "call_lines", "inbound_calls", "callback_tasks", "notifications", "email_messages", "email_attachments",
           "scheduled_emails", "linkedin_touches", "report_dial_rollups", "survey_responses", "sourcing_tabs",
-          "sourcing_scraping_options", "sourcing_rows", "wp_lists", "wp_dials"]
+          "sourcing_scraping_options", "sourcing_rows"]
 SKIP = {"app_secrets": "secrets", "profile_temp_passwords": "temp passwords", "push_subscriptions": "live device endpoints",
         "telnyx_credentials": "Telnyx credentials", "caller_numbers": "TEST already has its configured pool number (unique e164)", "area_codes": "reference, already on TEST", "state_centroids": "reference, already on TEST"}
-PAGE = {"call_lines": 1500, "dials": 400, "calls": 400, "email_messages": 100, "notifications": 800, "report_dial_rollups": 800, "wp_dials": 250}
+PAGE = {"call_lines": 1500, "dials": 400, "calls": 400, "email_messages": 100, "notifications": 800, "report_dial_rollups": 800}
 
 def lsql(q): return sb.live_sql(q)
 def tsql(q): return sb.test_sql(q)

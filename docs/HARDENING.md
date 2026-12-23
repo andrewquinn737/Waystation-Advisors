@@ -5,8 +5,7 @@ Applies to the TEST project first. Tests: `tools/testenv/test_hardening.py` (in 
 ## What changed
 - **Anonymous access.** `execute` revoked from `public` and `anon` on every SECURITY DEFINER function in `public`
   (authenticated keeps what it had; `service_role` always). Kept for anon: the boolean RLS predicates (`is_admin`,
-  `is_team_lead`, `is_team_lead_of`, `my_team_ids`, `has_sourcing_access`) and `wp_key_ok` (policy helper of the wp_* tables,
-  a live-only item). Default privileges no longer grant `anon` execute on new functions. Guards in the sequence RPCs and
+  `is_team_lead`, `is_team_lead_of`, `my_team_ids`, `has_sourcing_access`). (`wp_key_ok` and the wp_* tables were removed on 2026-12-23 when the Peru dialer moved to the Ganamás hub.) Default privileges no longer grant `anon` execute on new functions. Guards in the sequence RPCs and
   `trash_dial_list` are `auth.uid() is null or not coalesce(check, false) -> raise`.
   Other definer functions that still use the old `not (auth.uid() = x or is_admin())` pattern are unreachable by anon now;
   rewrite them when next touched.
