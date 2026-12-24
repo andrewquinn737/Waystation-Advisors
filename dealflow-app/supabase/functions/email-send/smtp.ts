@@ -32,7 +32,7 @@ export class SmtpAuthError extends Error {
 const SMTP_TIMEOUT_MS = 60_000;
 
 type SmtpResult = { ok: boolean; log: string[]; rejected: string[]; accepted: string[] };
-type SmtpOpts = { host: string; port: number; username: string; password: string; raw: string; timeoutMs?: number };
+type SmtpOpts = { host: string; port: number; username: string; password: string; xoauth?: string; raw: string; timeoutMs?: number };
 
 // Overall timeout (60 s) around the whole conversation. On timeout the socket is closed; if the body had already been
 // written the outcome is unknown (SmtpUnknownError), otherwise it is a plain failure.
@@ -105,12 +105,19 @@ async function smtpSendInner(opts: SmtpOpts, state: { phase: "pre" | "data"; con
       log.push("starttls ok");
     }
 
-    await send("AUTH LOGIN");
-    await readMulti();
-    await send(btoa(opts.username));
-    await readMulti();
-    await send(btoa(opts.password));
-    const authResult = await readMulti();
+    let authResult: string;
+    if (opts.xoauth) {
+      await send("AUTH XOAUTH2 " + opts.xoauth);
+      authResult = await readMulti();
+      if (/^334/.test(authResult)) { await send(""); authResult = await readMulti(); }   // 334 = error details; an empty line gets the final code
+    } else {
+      await send("AUTH LOGIN");
+      await readMulti();
+      await send(btoa(opts.username));
+      await readMulti();
+      await send(btoa(opts.password));
+      authResult = await readMulti();
+    }
     if (!/^235/.test(authResult)) throw new SmtpAuthError("SMTP auth failed: " + authResult.trim());
 
     const headerEnd = opts.raw.indexOf("\r\n\r\n");

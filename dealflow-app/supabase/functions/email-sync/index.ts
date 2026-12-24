@@ -3,6 +3,7 @@ import { simpleParser } from "npm:mailparser@3";
 import { Buffer } from "node:buffer";
 import { getMailboxPassword } from "../_shared/mailboxSecret.ts";
 import { usesMsOauth, getMsToken, xoauth2String } from "../_shared/msOauth.ts";
+import { usesGoogleOauth, googleXoauth } from "../_shared/googleOauth.ts";
 import { hostIsPrivate } from "../_shared/hostGuard.ts";
 import { imapConnect, imapLogin, imapAuthXoauth2, imapSelect, imapSearchUidsSince, imapFetchRaw, imapLogout } from "./imap.ts";
 
@@ -69,7 +70,7 @@ async function syncOneAccount(admin: ReturnType<typeof createClient>, account: R
   const password = await getMailboxPassword(admin as any, account as any);
   const c = await imapConnect(account.imap_host, account.imap_port);
   try {
-    if (usesMsOauth(account)) await imapAuthXoauth2(c, xoauth2String(account.username, await getMsToken(account.username))); else await imapLogin(c, account.username, password);
+    if (usesGoogleOauth(account)) await imapAuthXoauth2(c, await googleXoauth(account)); else if (usesMsOauth(account)) await imapAuthXoauth2(c, xoauth2String(account.username, await getMsToken(account.username))); else await imapLogin(c, account.username, password);
     const { exists, uidValidity } = await imapSelect(c, "INBOX");
 
     let sinceUid = account.last_uid as number;

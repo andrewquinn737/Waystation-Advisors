@@ -56,6 +56,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import { smtpSend, SmtpUnknownError, SmtpAuthError } from "./smtp.ts";
 import { getMailboxPassword } from "../_shared/mailboxSecret.ts";
 import { usesMsOauth, getMsToken, xoauth2String } from "../_shared/msOauth.ts";
+import { usesGoogleOauth, googleXoauth } from "../_shared/googleOauth.ts";
 import { hostIsPrivate } from "../_shared/hostGuard.ts";
 import { imapConnect, imapLogin, imapAuthXoauth2, imapLogout, imapFindSentFolder, imapAppend } from "./imap.ts";
 
@@ -314,8 +315,10 @@ async function handle(req: Request, ctx: { scheduledId: string | null }): Promis
   if (await hostIsPrivate(account.smtp_host) || await hostIsPrivate(account.imap_host)) {
     return jsonResponse({ error: "This mailbox points at a private network address; sending is blocked." }, 400);
   }
-  const password = await getMailboxPassword(admin, account);
-  if (!password) return jsonResponse({ error: "This mailbox has no password stored." }, 400);
+  const google = usesGoogleOauth(account);
+  const ms = usesMsOauth(account);
+  const password = google ? "" : await getMailboxPassword(admin, account);
+  if (!google && !ms && !password) return jsonResponse({ error: "This mailbox has no password stored." }, 400);
 
   const { data: callerProfile } = await admin.from("profiles").select("role, team_id").eq("id", callerUserId).single();
   const isOwner = account.owner_id === callerUserId;
@@ -399,22 +402,38 @@ async function handle(req: Request, ctx: { scheduledId: string | null }): Promis
 
   let sendResult: { ok: boolean; log: string[]; rejected: string[]; accepted: string[] };
   try {
-    sendResult = await smtpSend({
+    const smtp = (xoauth?: string) => smtpSend({
       host: account.smtp_host,
       port: account.smtp_port,
       username: account.username,
       password,
+      xoauth,
       raw,
     });
+    if (ms) {
+      // Microsoft 365: sign in with the app token; some tenants refuse SMTP passwords. If the token or the sign-in is
+      // refused (always before any message data goes out), fall back to the stored password. Any other error is final.
+      let token = "";
+      try { token = await getMsToken(account.username); } catch (e) { if (!password) throw new SmtpAuthError("SMTP auth failed: " + String(e).slice(0, 200)); }
+      try {
+        sendResult = await smtp(token ? xoauth2String(account.username, token) : undefined);
+      } catch (e) {
+        if (!token || !password || !(e instanceof SmtpAuthError)) throw e;
+        sendResult = await smtp();
+      }
+    } else {
+      sendResult = await smtp(google ? await googleXoauth(account) : undefined);
+    }
   } catch (e) {
     if (e instanceof SmtpUnknownError) {
       return jsonResponse({ error: "Send result unknown — check Sent folder", code: "unknown", detail: String(e).slice(0, 200) }, 502);
     }
     if (e instanceof SmtpAuthError || /SMTP auth failed/i.test(String(e))) {
       // wrong/changed password: pause the mailbox so nothing else burns attempts against it
-      await admin.from("email_accounts").update({ send_paused_reason: "Login failed — update the password" })
+      const reason = google ? "Login failed — Google refused the sign-in" : ms ? "Login failed — Microsoft refused the sign-in" : "Login failed — update the password";
+      await admin.from("email_accounts").update({ send_paused_reason: reason })
         .eq("id", account_id).or("send_paused_reason.is.null,send_paused_reason.eq.");
-      return jsonResponse({ error: "Login failed — update the password", code: "auth_failed" }, 502);
+      return jsonResponse({ error: reason, code: "auth_failed" }, 502);
     }
     return jsonResponse({ error: "Sending failed: " + String(e) }, 502);
   }
@@ -436,9 +455,10 @@ async function handle(req: Request, ctx: { scheduledId: string | null }): Promis
       (async () => {
         const c = await imapConnect(account.imap_host, account.imap_port);
         try {
-          if (usesMsOauth(account)) await imapAuthXoauth2(c, xoauth2String(account.username, await getMsToken(account.username))); else await imapLogin(c, account.username, password);
+          if (usesGoogleOauth(account)) await imapAuthXoauth2(c, await googleXoauth(account)); else if (usesMsOauth(account)) await imapAuthXoauth2(c, xoauth2String(account.username, await getMsToken(account.username))); else await imapLogin(c, account.username, password);
           sentFolder = await imapFindSentFolder(c);
-          await imapAppend(c, sentFolder, new TextEncoder().encode(raw));
+          // Gmail files SMTP mail in Sent by itself; appending would leave two copies.
+          if (!google) await imapAppend(c, sentFolder, new TextEncoder().encode(raw));
           savedToSent = true;
         } finally {
           await imapLogout(c);

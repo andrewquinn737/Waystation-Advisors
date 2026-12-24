@@ -19,6 +19,7 @@ import { simpleParser } from "npm:mailparser@3";
 import { Buffer } from "node:buffer";
 import { getMailboxPassword } from "../_shared/mailboxSecret.ts";
 import { usesMsOauth, getMsToken, xoauth2String } from "../_shared/msOauth.ts";
+import { usesGoogleOauth, googleXoauth } from "../_shared/googleOauth.ts";
 import { hostIsPrivate } from "../_shared/hostGuard.ts";
 import { imapConnect, imapLogin, imapAuthXoauth2, imapLogout, imapList, imapExamine, imapSearchAll, imapFetchHeaders, imapFetchRaw, imapStatus } from "./imap.ts";
 
@@ -77,7 +78,7 @@ async function handle(req: Request): Promise<Response> {
   const password = await getMailboxPassword(admin, account);
   const c = await imapConnect(account.imap_host, account.imap_port);
   try {
-    if (usesMsOauth(account)) await imapAuthXoauth2(c, xoauth2String(account.username, await getMsToken(account.username))); else await imapLogin(c, account.username, password);
+    if (usesGoogleOauth(account)) await imapAuthXoauth2(c, await googleXoauth(account)); else if (usesMsOauth(account)) await imapAuthXoauth2(c, xoauth2String(account.username, await getMsToken(account.username))); else await imapLogin(c, account.username, password);
     const all = await imapList(c);
     const folders: any[] = all.map((f) => ({ name: f.name, kind: classify(f.name, f.attrs), attrs: f.attrs }));
     if (action === "folders") {

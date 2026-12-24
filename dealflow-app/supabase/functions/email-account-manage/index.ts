@@ -16,6 +16,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 import { imapConnect, imapLogin, imapAuthXoauth2, imapLogout } from "./imap.ts";
 import { getMailboxPassword, setMailboxPassword } from "../_shared/mailboxSecret.ts";
 import { usesMsOauth, getMsToken, xoauth2String } from "../_shared/msOauth.ts";
+import { usesGoogleOauth, googleXoauth } from "../_shared/googleOauth.ts";
 import { hostIsPrivate } from "../_shared/hostGuard.ts";
 
 const MAX_EMAILS = 3;
@@ -28,7 +29,7 @@ function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
 }
 
 // SMTP over implicit TLS (same as email-send): connect, EHLO, AUTH LOGIN, QUIT.
-async function smtpAuthCheck(host: string, port: number, user: string, pass: string) {
+async function smtpAuthCheck(host: string, port: number, user: string, pass: string, xoauth?: string) {
   const conn = await Deno.connectTls({ hostname: host, port });
   try {
     const reader = conn.readable.getReader();
@@ -64,12 +65,19 @@ async function smtpAuthCheck(host: string, port: number, user: string, pass: str
     await readMulti();
     await send("EHLO waystation-advisors.app");
     await readMulti();
-    await send("AUTH LOGIN");
-    await readMulti();
-    await send(btoa(user));
-    await readMulti();
-    await send(btoa(pass));
-    const r = await readMulti();
+    let r: string;
+    if (xoauth) {
+      await send("AUTH XOAUTH2 " + xoauth);
+      r = await readMulti();
+      if (/^334/.test(r)) { await send(""); r = await readMulti(); }
+    } else {
+      await send("AUTH LOGIN");
+      await readMulti();
+      await send(btoa(user));
+      await readMulti();
+      await send(btoa(pass));
+      r = await readMulti();
+    }
     if (!/^235/.test(r)) throw new Error("SMTP login failed: " + r.trim());
     await send("QUIT");
   } finally {
@@ -144,7 +152,10 @@ async function handle(req: Request): Promise<Response> {
     return jsonResponse({ error: "That mail server address is not allowed (private or local network)." }, 400);
   }
   const password = String(body.password || "") || (existing ? await getMailboxPassword(admin, existing) : "");
-  if (!password) return jsonResponse({ error: "Enter the mailbox password." }, 400);
+  // A Google sign-in mailbox has no password. Typing one in switches it to password login.
+  const google = !!existing && usesGoogleOauth(existing) && !hostChanged && !String(body.password || "");
+  if (google && !eq(email_address, existing.email_address)) return jsonResponse({ error: "This mailbox signs in through Google, so its address can't be changed. Remove it and connect the new one." }, 400);
+  if (!google && !password) return jsonResponse({ error: "Enter the mailbox password." }, 400);
 
   // Which listed address this replaces (edit / connect a listed one), if any.
   const replacing: string | null = existing ? existing.email_address : body.slot_email || null;
@@ -171,7 +182,7 @@ async function handle(req: Request): Promise<Response> {
   try {
     const c = await withTimeout(imapConnect(imap_host, imap_port), 12000, "Connecting to the incoming server");
     try {
-      await withTimeout((async () => { if (existing && usesMsOauth(existing) && !hostChanged) await imapAuthXoauth2(c, xoauth2String(username, await getMsToken(username))); else await imapLogin(c, username, password); })(), 12000, "Incoming server login");
+      await withTimeout((async () => { if (google) await imapAuthXoauth2(c, await googleXoauth(existing)); else if (existing && usesMsOauth(existing) && !hostChanged) await imapAuthXoauth2(c, xoauth2String(username, await getMsToken(username))); else await imapLogin(c, username, password); })(), 12000, "Incoming server login");
     } finally {
       await imapLogout(c);
     }
@@ -180,13 +191,14 @@ async function handle(req: Request): Promise<Response> {
     return jsonResponse({ error: /login failed|AUTHENTICATIONFAILED/i.test(m) ? "Incoming (IMAP) login failed — check the username and password." : `Couldn't reach the incoming (IMAP) server ${imap_host}:${imap_port} — check the address and port (SSL/TLS, usually 993). ${m.replace(/^Error: /, "")}` }, 400);
   }
   try {
-    await withTimeout(smtpAuthCheck(smtp_host, smtp_port, username, password), 15000, "Outgoing server login");
+    await withTimeout(smtpAuthCheck(smtp_host, smtp_port, username, password, google ? await googleXoauth(existing) : undefined), 15000, "Outgoing server login");
   } catch (e) {
     const m = String(e);
     return jsonResponse({ error: /SMTP login failed/i.test(m) ? "Outgoing (SMTP) login failed — check the username and password." : `Couldn't reach the outgoing (SMTP) server ${smtp_host}:${smtp_port} — check the address and port (SSL/TLS, usually 465). ${m.replace(/^Error: /, "")}` }, 400);
   }
 
-  const fields = { email_address, username, imap_host, imap_port, smtp_host, smtp_port };
+  const fields: any = { email_address, username, imap_host, imap_port, smtp_host, smtp_port };
+  if (existing && usesGoogleOauth(existing) && !google) fields.auth_method = "password";
   let account: any;
   if (existing) {
     const { data, error } = await admin.from("email_accounts").update(fields).eq("id", existing.id).select("id").single();
@@ -197,7 +209,7 @@ async function handle(req: Request): Promise<Response> {
     if (error) return jsonResponse({ error: error.message }, 500);
     account = data;
   }
-  if (String(body.password || "") || !existing) {
+  if (!google && (String(body.password || "") || !existing)) {
     try { await setMailboxPassword(admin, account.id, password); }
     catch (e) { return jsonResponse({ error: "Could not store the password: " + String(e) }, 500); }
     // a fresh working password also lifts a "Login failed" pause
