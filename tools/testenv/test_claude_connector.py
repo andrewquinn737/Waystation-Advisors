@@ -65,10 +65,10 @@ def run():
 def _run():
     SHARED = "We help owners of well run firms learn what a buyer would pay today."
     leads = [
-        dict(co="Alpha Plumbing", name="Pat Alpha", email="masonquinn10@gmail.com", subj="Alpha Plumbing and a buyer",
+        dict(co="Alpha Plumbing", name="Pat Alpha", email="mason+seq1@waystationadvisors.com", subj="Alpha Plumbing and a buyer",
              e1=body("Pat", "I saw your shop has served Provo for years. A buyer asked us about plumbing firms like yours. Worth a short chat?"),
              e2=GOOD_FU.format(f="Pat", c="Alpha")),
-        dict(co="Bravo Heating", name="Sam Bravo", email="mason.alex.quinn@gmail.com", subj="Bravo Heating question",
+        dict(co="Bravo Heating", name="Sam Bravo", email="mason+seq2@waystationadvisors.com", subj="Bravo Heating question",
              e1=body("Sam", f"A buyer wants heating firms in Utah {EMDASH} yours came up. Open to hearing what it would pay?"),
              e2=GOOD_FU.format(f="Sam", c="Bravo")),
         dict(co="Charlie Electric", name="Lee Charlie", email="mason@waystationadvisors.com", subj="Charlie Electric",
@@ -105,9 +105,9 @@ def _run():
     code, r = call(t_cal, "ping"); check("ping", code == 200 and r["result"] == {}, r)
     code, r = call(t_cal, "tools/list")
     names = sorted(t["name"] for t in r["result"]["tools"])
-    check("tools/list: the nine tools with schemas", names == sorted(["list_my_lists", "list_drafts", "get_guidelines", "check_draft", "save_rewrite", "get_history", "list_campaigns", "get_campaign", "save_campaign_spintax"])
+    check("tools/list: the campaign and coach tools with schemas", names == sorted(["list_my_lists", "list_drafts", "get_guidelines", "check_draft", "save_rewrite", "get_history", "list_campaigns", "get_campaign", "save_campaign_spintax", "start_practice_call", "practice_say", "get_practice_reply", "end_practice_call", "get_call_feedback", "get_my_coaching", "read_coach_doc"])
           and all(t["inputSchema"]["type"] == "object" for t in r["result"]["tools"]), names)
-    code, r = call(t_cal, "prompts/list"); check("prompts/list", sorted(p["name"] for p in r["result"]["prompts"]) == ["design_campaign", "improve_draft", "rewrite_flagged"], r)
+    code, r = call(t_cal, "prompts/list"); check("prompts/list", sorted(p["name"] for p in r["result"]["prompts"]) == ["coach_me", "design_campaign", "improve_draft", "practice_call", "rewrite_flagged"], r)
     code, r = call(t_cal, "prompts/get", {"name": "rewrite_flagged", "arguments": {"list_id": lid}})
     txt = r["result"]["messages"][0]["content"]["text"]
     check("prompts/get rewrite_flagged mentions guidelines + list", "get_guidelines" in txt and lid in txt and "sign-off" in txt, txt[:200])

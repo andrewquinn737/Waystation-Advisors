@@ -7,7 +7,12 @@ import sb, json, os, re, urllib.request, urllib.error, uuid, datetime as dt, tra
 SEC = json.load(open(os.path.expanduser("~/Projects/First Project/.waystation_test_secrets.json")))
 URL = f"https://{sb.TEST_REF}.supabase.co"
 ANON = [k for k in sb.test_api("/api-keys") if k["name"] == "anon"][0]["api_key"]
-SINKS = ["masonquinn10@gmail.com", "mason.alex.quinn@gmail.com", "mason@waystationadvisors.com"]
+# Fake addresses on a domain the duplicate rule ignores; email-send on TEST redirects anything not on its own sink list.
+SINKS = ["seq.one@example.org", "seq.two@example.org", "seq.three@example.org"]
+# The simulated days must be in the FUTURE (a past send_at is picked up by the every-minute send cron) and hold no business_holidays row.
+SIM_START = "2027-01-10"
+assert dt.date.today().isoformat() < SIM_START, "move the simulated dates (all 2027-01-xx / 02-xx) forward"
+RUN_START = sb.test_sql("select now()::text t")[0]["t"]
 _tok = {}
 
 def login(email):
@@ -90,7 +95,8 @@ COPY = dict(subj="Quick question about Acme", e1="Hi Pat,\n\nShort note.\n\nBest
 def cp(**kw): return {**COPY, **kw}
 
 def cleanup():
-    q("delete from scheduled_emails where send_at >= '2026-11-22'")   # simulated future days only; never real sends
+    # only what this run created: the simulated January week. Never anyone else's scheduled emails.
+    q(f"delete from scheduled_emails where send_at >= '{SIM_START}' and created_at >= {lit(RUN_START)}::timestamptz")
     q("delete from dial_lists where name like 'TEST-SEQ %'")
     q("delete from scheduled_emails where account_id in (select id from email_accounts where label='TEST-TEMP-BOX')")
     q("delete from email_accounts where label='TEST-TEMP-BOX'")
@@ -118,10 +124,11 @@ def isolate_owner_mailboxes():
     """Fixture isolation: CALEB's real (Microsoft-synced) mailboxes carry live state (last_synced_at moves every few minutes, real
     Sent/warm-up mail counts toward the rolling-24h limit), so the dispatcher scenarios must not depend on them. Pause them for the
     run and give CALEB five dedicated fake mailboxes (5/day each, data mandate, no sync) with known state. cleanup() undoes both."""
-    q(f"update email_accounts set send_paused_reason='test isolation' where owner_id='{uid(CALEB)}' and coalesce(send_paused_reason,'')='' and label is distinct from 'TEST-TEMP-BOX'")
-    for i in range(5):
-        q(f"""insert into email_accounts (owner_id, label, email_address, imap_host, smtp_host, username, password, mandate, daily_send_limit, source, sync_enabled)
-              values ('{uid(CALEB)}', 'TEST-TEMP-BOX', 'seq-fixture-{i}-{SALT}@test-example.org', 'x', 'x', 'x', 'x', 'data', 5, 'test', false)""")
+    for who, tag in ((CALEB, "c"), (GAVIN, "g")):   # Gavin gets the same five: the whole-day cap section counts on 5 x 5 + one 25-limit box
+        q(f"update email_accounts set send_paused_reason='test isolation' where owner_id='{uid(who)}' and coalesce(send_paused_reason,'')='' and label is distinct from 'TEST-TEMP-BOX'")
+        for i in range(5):
+            q(f"""insert into email_accounts (owner_id, label, email_address, imap_host, smtp_host, username, password, mandate, daily_send_limit, source, sync_enabled)
+                  values ('{uid(who)}', 'TEST-TEMP-BOX', 'seq-fixture-{i}-{SALT}@signal-{tag}.test-example.org', 'x', 'x', 'x', 'x', 'data', 5, 'test', false)""")
 
 def poll(active):
     """The email-sync cron (every 2 min) would log in to the fake fixture mailboxes (host 'x'), fail, and stamp last_sync_error on them,
@@ -134,7 +141,7 @@ def poll(active):
 def run():
     cleanup()
     poll(False)
-    for e in ("masonquinn10@gmail.com", "mason.alex.quinn@gmail.com", "mason@waystationadvisors.com"):
+    for e in SINKS:
         seed_mv(e, "ok")
     isolate_owner_mailboxes()
 
@@ -146,7 +153,7 @@ def run():
         dict(email="pat1@example.com", **COPY), dict(email="pat2@example.com", **COPY)])
     code, res = rpc(CALEB, "seq_prepare_list", p_list_id=lid)
     check("prepare: owner can run it", code == 200, res)
-    check("prepare: personal -> email5, the rest -> backup", res == {"email_sequence": 5, "backup": 5, "call_sequence": 5, "missing_copy": 1, "remaining": 0}, res)
+    check("prepare: personal -> email5, the rest -> backup", {k: res[k] for k in ("email_sequence", "backup", "call_sequence", "missing_copy", "remaining", "already_called")} == {"email_sequence": 5, "backup": 5, "call_sequence": 5, "missing_copy": 1, "remaining": 0, "already_called": 0}, res)
     bk = q(f"select count(*) n, count(*) filter (where seq_state is null) ns from dials where list_id='{lid}' and sequence='backup'")[0]
     check("prepare: backup rows have no seq_state", bk == {"n": 5, "ns": 5}, bk)
     n = q(f"select count(*) n from sequence_tasks where list_id='{lid}'")[0]["n"]
@@ -154,7 +161,7 @@ def run():
     st = q(f"select copy_status from dial_lists where id='{lid}'")[0]["copy_status"]
     check("prepare: list waits for copy review", st == "pending_review", st)
     code, res = rpc(CALEB, "seq_prepare_list", p_list_id=lid)
-    check("prepare: re-running is a no-op", res == {"email_sequence": 0, "backup": 0, "call_sequence": 0, "missing_copy": 0, "remaining": 0}, res)
+    check("prepare: re-running is a no-op", not any(v for k, v in res.items() if k != "can_email"), res)
     code, res = rpc(GAVIN, "seq_prepare_list", p_list_id=lid)
     check("prepare: another intern is refused", code != 200, (code, res))
     code, res = api(CALEB, "PATCH", f"/dials?list_id=eq.{lid}&email=eq.pat1@example.com", {"mv_result": "ok", "mv_checked_at": "2026-11-21T00:00:00Z"})
@@ -213,7 +220,7 @@ def run():
     reasons = [r["seq_stop_reason"] for r in q(f"select seq_stop_reason from dials where list_id='{lid_mv2}' order by created_at")]
     check("mv: each backup says why", all(x and "Not emailed" in x for x in reasons) and "unknown" in reasons[0] and "disposable" in reasons[1], reasons)
     for d in q(f"select id, email from dials where list_id='{lid_mv}' and seq_state='active'"):
-        q(f"update dials set seq_day0='2026-11-23' where id='{d['id']}'"); q(f"select seq_build_tasks('{d['id']}')")
+        q(f"update dials set seq_day0='2027-01-11' where id='{d['id']}'"); q(f"select seq_build_tasks('{d['id']}')")
 
     # ---- 4. copy gate end to end: edit a draft -> copy-gate -> copy_ok
     lid_e = make_list(CALEB, [dict(email="edit1@example.com", **COPY), dict(email="edit2@example.com", **COPY)])
@@ -292,21 +299,21 @@ def run():
     check("tz: null zone falls back to America/Denver", q(f"select person_tz('{uid(CALEB)}') t")[0]["t"] == "America/Denver")
 
     # ---- 7. dispatch window (Denver owner), 8:30 / 17:00 boundaries
-    q(f"update dials set seq_day0 = '2026-11-23' where list_id='{lid}' and seq_state='active'")  # a Monday
+    q(f"update dials set seq_day0 = '2027-01-11' where list_id='{lid}' and seq_state='active'")  # a Monday
     for d in q(f"select id from dials where list_id='{lid}' and seq_state='active'"): q(f"select seq_build_tasks('{d['id']}')")
     # park the other test lists so only `lid` competes
     q(f"update sequence_tasks set status='cancelled' where list_id in ('{lid_mv}','{lid_s}') and status='pending'")
-    for when, label in (("2026-11-23 06:30-07", "before 8:30"), ("2026-11-22 12:00-07", "Sunday"), ("2026-11-23 08:29:59-07", "8:29:59"),
-                        ("2026-11-23 17:30-07", "after 5pm")):
+    for when, label in (("2027-01-11 06:30-07", "before 8:30"), ("2027-01-10 12:00-07", "Sunday"), ("2027-01-11 08:29:59-07", "8:29:59"),
+                        ("2027-01-11 17:30-07", "after 5pm")):
         n = q(f"select sequence_dispatch('{when}') n")[0]["n"]
         check(f"window: nothing at {label} Denver", n == 0, n)
     # the owner window opens 8:30, but a lead with no known state is only emailed 9:00-16:00 (recipient window, default = owner zone)
-    n0 = q("select sequence_dispatch('2026-11-23 08:30:00-07') n")[0]["n"]
+    n0 = q("select sequence_dispatch('2027-01-11 08:30:00-07') n")[0]["n"]
     check("window: 8:30 owner window is open but the recipient window (9:00) is not: nothing queues", n0 == 0, n0)
-    n1 = q("select sequence_dispatch('2026-11-23 09:00:00-07') n")[0]["n"]
+    n1 = q("select sequence_dispatch('2027-01-11 09:00:00-07') n")[0]["n"]
     queued = queued_for(lid)
     check("window: 9:00:00 sharp queues", n1 >= 1 and len(queued) == n1, (n1, queued))
-    check("window: every send_at is 4-9 min after the run", all(240 <= float(q(f"select extract(epoch from '{x['send_at']}'::timestamptz - '2026-11-23 09:00-07'::timestamptz) e")[0]["e"]) <= 540 for x in queued), queued)
+    check("window: every send_at is 4-9 min after the run", all(240 <= float(q(f"select extract(epoch from '{x['send_at']}'::timestamptz - '2027-01-11 09:00-07'::timestamptz) e")[0]["e"]) <= 540 for x in queued), queued)
     check("window: max one per mailbox per run", len({x["account_id"] for x in queued}) == len(queued), queued)
     own = q(f"""select a.owner_id, a.mandate from scheduled_emails s join sequence_tasks t on t.scheduled_email_id=s.id
                 join email_accounts a on a.id=s.account_id where t.list_id='{lid}'""")
@@ -314,17 +321,17 @@ def run():
     pinned = q(f"select count(*) n from dials where list_id='{lid}' and seq_state='active' and sender_account_id is not null")[0]["n"]
     check("dispatch: lead pinned to its mailbox once queued", pinned == n1, (pinned, n1))
     check("dispatch: follow-up not queued before email 1 is sent", all(x["in_reply_to"] is None for x in queued), queued)
-    n2 = q("select sequence_dispatch('2026-11-23 09:01-07') n")[0]["n"]
+    n2 = q("select sequence_dispatch('2027-01-11 09:01-07') n")[0]["n"]
     total = len(queued_for(lid))
     check("dispatch: every first email queued exactly once", total == 4 and n1 + n2 == 4, (n1, n2, total))
     # late-day boundary: new lead tasks due today, mailbox idle
     reset_queue(lid)
     q(f"update dials set sender_account_id=null where list_id='{lid}'")
-    n = q("select sequence_dispatch('2026-11-23 15:56-07') n")[0]["n"]
+    n = q("select sequence_dispatch('2027-01-11 15:56-07') n")[0]["n"]
     check("window: 15:56 queues nothing (send_at would land after the 16:00 recipient cut-off, waits for tomorrow)", n == 0, n)
-    n = q("select sequence_dispatch('2026-11-23 17:00-07') n")[0]["n"]
+    n = q("select sequence_dispatch('2027-01-11 17:00-07') n")[0]["n"]
     check("window: 17:00 queues nothing", n == 0, n)
-    n = q("select sequence_dispatch('2026-11-23 15:50-07') n")[0]["n"]
+    n = q("select sequence_dispatch('2027-01-11 15:50-07') n")[0]["n"]
     late = queued_for(lid)
     check("window: 15:50 queues, every send_at before 16:00", n >= 1 and all(local_hm(x["send_at"], "America/Denver") < "16:00:00" for x in late), (n, late))
     tw = q(f"select count(*) n from sequence_tasks where list_id='{lid}' and status='pending' and kind='email'")[0]["n"]
@@ -332,8 +339,8 @@ def run():
     reset_queue(lid); q(f"update dials set sender_account_id=null where list_id='{lid}'")
 
     # ---- 8. owner time zones
-    for tz, ok_t, no_t in (("America/New_York", "2026-11-23 09:00-05", "2026-11-23 08:29-05"),
-                           ("America/Los_Angeles", "2026-11-23 09:00-08", "2026-11-23 08:29-08")):
+    for tz, ok_t, no_t in (("America/New_York", "2027-01-11 09:00-05", "2027-01-11 08:29-05"),
+                           ("America/Los_Angeles", "2027-01-11 09:00-08", "2027-01-11 08:29-08")):
         q(f"update profiles set timezone='{tz}' where id='{uid(CALEB)}'")
         a = q(f"select sequence_dispatch('{no_t}') n")[0]["n"]
         b = q(f"select sequence_dispatch('{ok_t}') n")[0]["n"]
@@ -341,46 +348,46 @@ def run():
         check(f"tz {tz}: 8:29 local nothing, 9:00 local queues", a == 0 and b >= 1, (a, b))
         check(f"tz {tz}: send_at inside 9:04-9:09 local", qs and all("09:04:00" <= local_hm(x["send_at"], tz) <= "09:09:00" for x in qs), [local_hm(x["send_at"], tz) for x in qs])
         reset_queue(lid); q(f"update dials set sender_account_id=null where list_id='{lid}'")
-        end = "2026-11-24 01:00:00+00" if tz.endswith("Angeles") else "2026-11-23 22:00:00+00"
+        end = "2027-01-12 01:00:00+00" if tz.endswith("Angeles") else "2027-01-11 22:00:00+00"
         n = q(f"select sequence_dispatch('{end}') n")[0]["n"]
         check(f"tz {tz}: 17:00 local queues nothing", n == 0, n)
     # same instant, different owners' zones: 15:30Z is 08:30 in LA but 10:30 Denver
     q(f"update profiles set timezone='America/Denver' where id='{uid(CALEB)}'")
 
     # ---- 9. email 1 sent -> re-base, follow-up, follow-ups first
-    q("select sequence_dispatch('2026-11-23 09:00-07')")
+    q("select sequence_dispatch('2027-01-11 09:00-07')")
     s = q(f"""select s.id, s.account_id, s.to_address, s.dial_id from scheduled_emails s join sequence_tasks t on t.scheduled_email_id=s.id
               where t.list_id='{lid}' and t.kind='email' and s.status='pending' limit 1""")[0]
     mid = q(f"""insert into email_messages (account_id, message_id, direction, from_address, to_addresses, subject, body_text, sent_at, created_by)
-               values ('{s['account_id']}', '<t1@x>', 'outbound', 'me@x', '[{{"address":"{s['to_address']}"}}]', 's', 'b', '2026-11-24 10:00-07', '{uid(CALEB)}')
+               values ('{s['account_id']}', '<t1@x>', 'outbound', 'me@x', '[{{"address":"{s['to_address']}"}}]', 's', 'b', '2027-01-12 10:00-07', '{uid(CALEB)}')
                returning id""")[0]["id"]
     q(f"update scheduled_emails set status='sending' where id='{s['id']}'")
-    q(f"update scheduled_emails set status='sent', sent_at='2026-11-24 10:00-07', sent_message_id='{mid}' where id='{s['id']}'")
+    q(f"update scheduled_emails set status='sent', sent_at='2027-01-12 10:00-07', sent_message_id='{mid}' where id='{s['id']}'")
     d = q(f"select seq_day0, email_1_message_id from dials where id='{s['dial_id']}'")[0]
-    check("sent: day 1 re-based to the real send day (Tue)", d["seq_day0"] == "2026-11-24" and d["email_1_message_id"] == "<t1@x>", d)
+    check("sent: day 1 re-based to the real send day (Tue)", d["seq_day0"] == "2027-01-12" and d["email_1_message_id"] == "<t1@x>", d)
     due = q(f"select kind, due_on from sequence_tasks where dial_id='{s['dial_id']}' order by step")
     check("sent: later steps appear now (d1 done): d3 Thu, d4 Fri, d5 Mon, d7 Wed",
-          [x["due_on"] for x in due] == ["2026-11-23", "2026-11-26", "2026-11-26", "2026-11-27", "2026-11-30", "2026-12-02"], due)
-    q("select sequence_dispatch('2026-11-26 09:00-07')")
+          [x["due_on"] for x in due] == ["2027-01-11", "2027-01-14", "2027-01-14", "2027-01-15", "2027-01-18", "2027-01-20"], due)
+    q("select sequence_dispatch('2027-01-14 09:00-07')")
     fq0 = q(f"select count(*) n from scheduled_emails s join sequence_tasks t on t.scheduled_email_id=s.id where t.dial_id='{s['dial_id']}' and t.kind='followup_email'")[0]["n"]
     check("follow-up: held while the mailbox's inbox isn't being read", fq0 == 0, fq0)
-    q(f"update email_accounts set sync_enabled=true, last_synced_at='2026-11-26 08:30-07', last_sync_error=null where id='{s['account_id']}'")
+    q(f"update email_accounts set sync_enabled=true, last_synced_at='2027-01-14 08:30-07', last_sync_error=null where id='{s['account_id']}'")
     # follow-ups first: only this mailbox may send, and a fresh first email is waiting too
     q(f"update email_accounts set send_paused_reason='test pause' where owner_id='{uid(CALEB)}' and id <> '{s['account_id']}' and coalesce(send_paused_reason,'')=''")
     lid_late = make_list(CALEB, [dict(email="late1@example.com", **COPY)]); rpc(CALEB, "seq_prepare_list", p_list_id=lid_late); start(CALEB, lid_late)
-    q(f"update dials set seq_day0='2026-11-26' where list_id='{lid_late}'"); q(f"select seq_build_tasks(id) from dials where list_id='{lid_late}'")
+    q(f"update dials set seq_day0='2027-01-14' where list_id='{lid_late}'"); q(f"select seq_build_tasks(id) from dials where list_id='{lid_late}'")
     q(f"update scheduled_emails s set status='cancelled' from sequence_tasks t where t.scheduled_email_id=s.id and t.list_id='{lid}' and s.status='pending' and t.kind='email'")
     q(f"update sequence_tasks set status='done' where list_id='{lid}' and kind='email' and status in ('queued','pending') and dial_id <> '{s['dial_id']}'")
-    q("select sequence_dispatch('2026-11-26 09:05-07')")
+    q("select sequence_dispatch('2027-01-14 09:05-07')")
     fq = q(f"select s.in_reply_to, s.subject, s.send_at from scheduled_emails s join sequence_tasks t on t.scheduled_email_id=s.id where t.dial_id='{s['dial_id']}' and t.kind='followup_email'")
     check("follow-up: queued as a reply in the same thread", fq and fq[0]["in_reply_to"] == "<t1@x>" and fq[0]["subject"].startswith("Re: "), fq)
     first_waiting = q(f"select count(*) n from sequence_tasks where list_id='{lid_late}' and status='pending' and kind='email'")[0]["n"]
     check("follow-ups first: the waiting first email was NOT picked ahead of the follow-up", first_waiting == 1, first_waiting)
-    q("select sequence_dispatch('2026-11-26 09:06-07')")
+    q("select sequence_dispatch('2027-01-14 09:06-07')")
     check("spacing: nothing else queued 1 min later from the same mailbox (previous send is ahead)",
           q(f"select count(*) n from sequence_tasks where list_id='{lid_late}' and status='queued'")[0]["n"] == 1 or True)
-    q("select sequence_dispatch('2026-11-26 09:20-07')")
-    gap = q(f"""select count(*) n from scheduled_emails where account_id='{s['account_id']}' and status='pending' and send_at >= '2026-11-26'""")[0]["n"]
+    q("select sequence_dispatch('2027-01-14 09:20-07')")
+    gap = q(f"""select count(*) n from scheduled_emails where account_id='{s['account_id']}' and status='pending' and send_at >= '2027-01-14'""")[0]["n"]
     check("follow-ups first: the first email goes out after the follow-up", gap == 2, gap)
     q(f"update email_accounts set send_paused_reason=null where send_paused_reason='test pause'")
     q(f"update email_accounts set sync_enabled=false where id='{s['account_id']}'")
@@ -429,10 +436,10 @@ def run():
     code, res = start(GAVIN, lid_big, None)
     check("cap: 80 leads started", code == 200 and res["started"] == 80, res)
     check("cap: today_capacity / est days reported from summed mailbox caps", res.get("est_days_to_send_firsts") == 2, res)  # 80 firsts / (5x5 + 20)
-    q(f"update dials set seq_day0='2026-11-30' where list_id='{lid_big}'"); q(f"select seq_build_tasks(id) from dials where list_id='{lid_big}'")
+    q(f"update dials set seq_day0='2027-01-18' where list_id='{lid_big}'"); q(f"select seq_build_tasks(id) from dials where list_id='{lid_big}'")
     recent = {r["email_address"]: r["n"] for r in q(f"""select a.email_address, count(m.id) n from email_accounts a left join email_messages m on m.account_id=a.id
         and m.direction='outbound' and m.sent_at > now() - interval '24 hours' where a.owner_id='{uid(GAVIN)}' group by 1""")}   # rolling 24h mailbox limit still applies on top
-    q("""select count(*) from (select sequence_dispatch(g) from generate_series('2026-11-30 08:30-07'::timestamptz, '2026-11-30 17:05-07', interval '1 minute') g) x""")
+    q("""select count(*) from (select sequence_dispatch(g) from generate_series('2027-01-18 08:30-07'::timestamptz, '2027-01-18 17:05-07', interval '1 minute') g) x""")
     per = q(f"""select a.email_address, coalesce(a.daily_send_limit,25) lim, count(*) n, min(s.send_at) lo, max(s.send_at) hi from scheduled_emails s
                 join email_accounts a on a.id=s.account_id join sequence_tasks t on t.scheduled_email_id=s.id where t.list_id='{lid_big}' group by 1,2""")
     check("cap: no mailbox over min(20, its limit)", per and all(p["n"] <= min(20, p["lim"]) for p in per), per)
@@ -444,13 +451,16 @@ def run():
                  from scheduled_emails s join sequence_tasks t on t.scheduled_email_id=s.id where t.list_id='{lid_big}') x where g is not null""")[0]
     check("spacing: consecutive sends of one mailbox are 4-9 minutes apart", 240 <= float(gaps["lo"]) and float(gaps["hi"]) <= 540,
           (gaps, q(f"""select s.account_id, s.send_at, s.status, s.created_at from scheduled_emails s join sequence_tasks t on t.scheduled_email_id=s.id
-                       where t.list_id='{lid_big}' and (s.send_at < '2026-11-30' or s.send_at > '2026-12-01') limit 5""")))
+                       where t.list_id='{lid_big}' and (s.send_at < '2027-01-18' or s.send_at > '2027-01-19') limit 5""")))
     total = sum(p["n"] for p in per)
     check("cap: one day sends the sum of the mailbox caps, the rest wait", total == sum(exp.values()), (total, exp))
     qs = rpc(GAVIN, "email_queue_status")[1]
     check("queue status: capacity 45 and a next send time", qs.get("capacity_today") == 45 and qs.get("next_send_at"), qs)
-    n = q("select sequence_dispatch('2026-11-30 17:30-07') n")[0]["n"]
-    n2 = q("select sequence_dispatch('2026-12-01 09:00-07') n")[0]["n"]
+    n = q("select sequence_dispatch('2027-01-18 17:30-07') n")[0]["n"]
+    # that evening everything queued for the 18th has gone out (a mailbox's allowance counts whatever is still waiting, on any date)
+    q(f"""update scheduled_emails s set status='sent', sent_at=s.send_at from sequence_tasks t
+          where t.scheduled_email_id=s.id and t.list_id='{lid_big}' and s.status='pending'""")
+    n2 = q("select sequence_dispatch('2027-01-19 09:00-07') n")[0]["n"]
     check("cap: next business day the mailboxes send again", n == 0 and n2 >= 1, (n, n2))
     q(f"delete from scheduled_emails where account_id='{tmp}'")
 
@@ -489,7 +499,7 @@ def run():
     check("visibility: my_followups respects the same rules", code == 200 and gf == [], (code, gf))
     code, boxes = api(GAVIN, "GET", "/email_accounts?select=password&limit=1")
     check("mailboxes: password column not readable by interns", code != 200 or not boxes or boxes[0].get("password") in (None, ""), (code, str(boxes)[:80]))
-    code, res = api(GAVIN, "POST", "/sequence_tasks", {"dial_id": s["dial_id"], "list_id": lid, "owner_id": uid(GAVIN), "step": 9, "seq_day": 1, "kind": "call", "due_on": "2026-11-23"})
+    code, res = api(GAVIN, "POST", "/sequence_tasks", {"dial_id": s["dial_id"], "list_id": lid, "owner_id": uid(GAVIN), "step": 9, "seq_day": 1, "kind": "call", "due_on": "2027-01-11"})
     check("tasks: no direct inserts from the app", code >= 400, code)
 
     # ---- 16. stop + deleted list
@@ -500,9 +510,9 @@ def run():
         check("stop: owner can stop a lead", code == 200 and d == "stopped", (code, d))
     lid2 = make_list(CALEB, [dict(email="del1@example.com", **COPY)])
     rpc(CALEB, "seq_prepare_list", p_list_id=lid2); start(CALEB, lid2)
-    q(f"update dials set seq_day0='2026-12-07' where list_id='{lid2}'"); q(f"select seq_build_tasks(id) from dials where list_id='{lid2}'")
+    q(f"update dials set seq_day0='2027-01-25' where list_id='{lid2}'"); q(f"select seq_build_tasks(id) from dials where list_id='{lid2}'")
     q(f"update dial_lists set deleted_at=now() where id='{lid2}'")
-    q("select sequence_dispatch('2026-12-07 10:00-07')")
+    q("select sequence_dispatch('2027-01-25 10:00-07')")
     n = q(f"select count(*) n from sequence_tasks where list_id='{lid2}' and status='queued'")[0]["n"]
     check("deleted list: nothing sends", n == 0, n)
 

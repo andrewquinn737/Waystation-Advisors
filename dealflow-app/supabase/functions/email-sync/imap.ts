@@ -153,9 +153,10 @@ export async function imapSearchUidsSince(c: ImapConn, sinceUid: number): Promis
 
 // `section` is the IMAP BODY section: "" for the whole message, or e.g.
 // "HEADER.FIELDS (SUBJECT)" to pull just the Subject header.
-export async function imapFetchRaw(c: ImapConn, uid: number, section = ""): Promise<Uint8Array> {
+// `maxBytes` reads only the start of it.
+export async function imapFetchRaw(c: ImapConn, uid: number, section = "", maxBytes = 0): Promise<Uint8Array> {
   const tag = nextTag(c);
-  await sendCmd(c, tag, `UID FETCH ${uid} (BODY.PEEK[${section}])`);
+  await sendCmd(c, tag, `UID FETCH ${uid} (BODY.PEEK[${section}]${maxBytes ? `<0.${maxBytes}>` : ""})`);
   const chunks: Uint8Array[] = [];
   while (true) {
     const line = await readLine(c);

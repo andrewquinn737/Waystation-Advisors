@@ -44,6 +44,7 @@
       <nav class="ad-tabs" id="adTabs" aria-label="Admin sections">
         <a href="#campaigns" data-tab="campaigns">Campaigns</a>
         <a href="#accounts" data-tab="accounts">Email accounts</a>
+        <a href="#callemails" data-tab="callemails">After-call emails</a>
         <a href="#suppression" data-tab="suppression">Do not email</a>
         <a href="#settings" data-tab="settings">Settings</a>
       </nav>
@@ -79,6 +80,14 @@
           <div class="ad-row"><button type="button" class="btn secondary small" id="mbxRotate">Make a new key</button></div>
           <div id="mbxKeyOut"></div>
         </details>
+      </section>
+
+      <section class="ad-sec" id="callemails" data-sec="callemails" aria-labelledby="adCeH">
+        <div class="ad-sec-head"><h2 id="adCeH">After-call emails</h2><button type="button" class="btn secondary small" id="ceRefresh">Refresh</button></div>
+        <p class="ad-muted">Sent automatically after the 1st and 2nd day a lead's mobile is called with no answer. A list sends nothing until its two emails are approved.</p>
+        <div class="ad-num sup-search"><input id="ceSearch" type="search" placeholder="Search lists" aria-label="Search lists" /></div>
+        <p class="ad-muted" id="ceSummary" aria-live="polite"></p>
+        <div id="ceList" class="sup-list"></div>
       </section>
 
       <section class="ad-sec" id="suppression" data-sec="suppression" aria-labelledby="adSupH">

@@ -77,6 +77,10 @@ def activate(owner, lid, day0, n=None):
     q(f"select seq_build_tasks(id) from dials where list_id='{lid}' and seq_state='active'")
     return res
 
+# simulated send days must stay in the future: the real every-minute sender picks up anything already due
+SIM_START = "2027-01-12"
+assert time.strftime("%Y-%m-%d") < SIM_START, "move the simulated dates (2027-01-12 to 2027-03-08) forward"
+
 def sched_count(lid):
     return q(f"select count(*) n from scheduled_emails s join sequence_tasks t on t.scheduled_email_id=s.id where t.list_id='{lid}' and s.status='pending'")[0]["n"]
 
@@ -115,9 +119,9 @@ def run():
                      ("create_notification", {"p_user_id": dummy, "p_message": "x", "p_type": "x"})]:
         code, body = anon_rpc(fn, args)
         check(f"anon cannot call {fn}", code in (401, 403, 404) and "permission denied" in json.dumps(body).lower(), (code, body))
-    open_fns = {r["proname"] for r in q("select p.proname from pg_proc p where p.pronamespace='public'::regnamespace and p.prosecdef and has_function_privilege('anon', p.oid, 'execute')")}
+    open_fns = {r["proname"] for r in q("select p.proname from pg_proc p where p.pronamespace='public'::regnamespace and p.prosecdef and p.prorettype <> 'trigger'::regtype and has_function_privilege('anon', p.oid, 'execute')")}
     check("only the RLS predicate helpers stay executable by anon", open_fns <= {"is_admin", "is_team_lead", "is_team_lead_of", "my_team_ids", "has_sourcing_access", "wp_key_ok"}, open_fns)
-    pub = {r["proname"] for r in q("select p.proname from pg_proc p where p.pronamespace='public'::regnamespace and p.prosecdef and has_function_privilege('public', p.oid, 'execute')")}
+    pub = {r["proname"] for r in q("select p.proname from pg_proc p where p.pronamespace='public'::regnamespace and p.prosecdef and p.prorettype <> 'trigger'::regtype and has_function_privilege('public', p.oid, 'execute')")}
     check("PUBLIC has no execute on definer functions (beyond the helpers)", pub <= {"is_admin", "is_team_lead", "is_team_lead_of", "my_team_ids", "has_sourcing_access", "wp_key_ok"}, pub)
     code, body = anon_rpc("is_admin")
     check("anon can still evaluate the RLS predicate (null-safe false)", code == 200 and body in (False, None), (code, body))
@@ -228,15 +232,15 @@ def run():
     print("-- 3. duplicate sends")
     box, addr = tmp_box(OWNER, f"dup-{TAG}.example")
     lid = new_list(OWNER, [dict(email=f"hardtest-d1-{TAG}@example.com", **COPY)])
-    activate(OWNER, lid, "2026-12-08")
+    activate(OWNER, lid, "2027-01-12")
     q(f"update dials set sender_account_id='{box}' where list_id='{lid}'")
-    q("select sequence_dispatch('2026-12-08 10:00-07')")
+    q("select sequence_dispatch('2027-01-12 10:00-07')")
     rows = q(f"select s.id from scheduled_emails s join sequence_tasks t on t.scheduled_email_id=s.id where t.list_id='{lid}'")
     if not rows:
         print("DEBUG", q(f"select d.seq_state, d.sender_account_id, d.copy_ok, d.tz from dials d where d.list_id='{lid}'"),
               q(f"select kind,status,due_on from sequence_tasks where list_id='{lid}'"),
               q(f"select id, owner_id, send_paused_reason, needs_assignment from email_accounts where id='{box}'"),
-              q("select sequence_dispatch('2026-12-08 10:01-07') n"))
+              q("select sequence_dispatch('2027-01-12 10:01-07') n"))
     sid = rows[0]["id"]
     check("setup: lead queued on the temp mailbox", q(f"select account_id from scheduled_emails where id='{sid}'")[0]["account_id"] == box)
     q(f"update scheduled_emails set status='sending', claimed_at = now() - interval '20 minutes' where id='{sid}'")
@@ -245,7 +249,7 @@ def run():
     check("stuck in 'sending' >15 min -> 'unknown' (not failed, not retried)", s["status"] == "unknown", s)
     t = q(f"select status, last_error, attempts from sequence_tasks where scheduled_email_id='{sid}'")[0]
     check("task becomes needs-review: failed + 'Send result unknown — check Sent folder'", t["status"] == "failed" and t["last_error"] == "Send result unknown — check Sent folder", t)
-    q("select dispatch_scheduled_emails()"); q("select sequence_dispatch('2026-12-08 11:00-07')")
+    q("select dispatch_scheduled_emails()"); q("select sequence_dispatch('2027-01-12 11:00-07')")
     n = q(f"select count(*) n from scheduled_emails s join sequence_tasks t on t.dial_id=(select dial_id from sequence_tasks where scheduled_email_id='{sid}' limit 1) where s.id=t.scheduled_email_id")[0]["n"]
     check("unknown rows are never auto-retried (still one row, still unknown)", n == 1 and q(f"select status from scheduled_emails where id='{sid}'")[0]["status"] == "unknown", n)
     q(f"update scheduled_emails set status='sending', claimed_at=now() - interval '5 minutes' where id='{sid}'")
@@ -294,9 +298,9 @@ def run():
     gbox, gaddr = tmp_box(OWNER, f"authfail-{TAG}.example", smtp=("smtp.gmail.com", 465), password="definitely-wrong-password")
     q(f"update email_accounts set imap_host='imap.gmail.com' where id='{gbox}'")
     lid = new_list(OWNER, [dict(email=f"hardtest-af-{TAG}@example.com", **COPY)])
-    activate(OWNER, lid, "2026-12-09")
+    activate(OWNER, lid, "2027-01-13")
     q(f"update dials set sender_account_id='{gbox}' where list_id='{lid}'")
-    q("select sequence_dispatch('2026-12-09 10:00-07')")
+    q("select sequence_dispatch('2027-01-13 10:00-07')")
     sid = q(f"select s.id from scheduled_emails s join sequence_tasks t on t.scheduled_email_id=s.id where t.list_id='{lid}'")[0]["id"]
     q(f"update scheduled_emails set send_at = now() - interval '1 minute' where id='{sid}'")
     q("select dispatch_scheduled_emails()")
@@ -359,19 +363,19 @@ def run():
     check("start: suppressed lead is a backup number with the reason", d["sequence"] == "backup" and "suppression" in d["seq_stop_reason"], d)
     check("start: suppressed lead has no tasks", q(f"select count(*) n from sequence_tasks t join dials d on d.id=t.dial_id where d.list_id='{lid}' and d.email='{emails[1]}'")[0]["n"] == 0)
     # suppressed AFTER it started: admin RPC stops it at once; a raw table insert is caught by the dispatcher
-    q(f"update dials set seq_day0='2026-12-10' where list_id='{lid}' and seq_state='active'"); q(f"select seq_build_tasks(id) from dials where list_id='{lid}' and seq_state='active'")
+    q(f"update dials set seq_day0='2027-01-14' where list_id='{lid}' and seq_state='active'"); q(f"select seq_build_tasks(id) from dials where list_id='{lid}' and seq_state='active'")
     rpc(ADMIN, "suppress_email", p_email=emails[0])
     d = q(f"select sequence, seq_state from dials where list_id='{lid}' and email='{emails[0]}'")[0]
     check("suppress_email moves an active, not-yet-emailed lead to backup immediately", d == {"sequence": "backup", "seq_state": None}, d)
     q(f"insert into suppressed_emails (email, reason, source) values ('{emails[2]}', 'raw insert', 'test')")
-    q("select sequence_dispatch('2026-12-10 10:00-07')")
+    q("select sequence_dispatch('2027-01-14 10:00-07')")
     d = q(f"select sequence, seq_state from dials where list_id='{lid}' and email='{emails[2]}'")[0]
     check("dispatcher never queues a suppressed address (lead -> backup)", d["sequence"] == "backup" and sched_count(lid) == 0, (d, sched_count(lid)))
     # inbound: reply says stop / bounces
     ibox = caleb_box
     lead_e = [f"hardtest-r{i}-{TAG}@example.com" for i in range(6)]
     lid = new_list(CALEB, [dict(email=e, **COPY) for e in lead_e])
-    activate(CALEB, lid, "2026-12-10")
+    activate(CALEB, lid, "2027-01-14")
     q(f"update dials set sender_account_id='{ibox}', email_1_message_id='<hard-sent>' where list_id='{lid}'")
     def inbound(frm, subject, body):
         q(f"""insert into email_messages (account_id, message_id, direction, from_address, subject, body_text, sent_at, to_addresses, is_read)
@@ -434,9 +438,9 @@ def run():
     check("a client cannot set tz (it follows the state)", q(f"select tz from dials where list_id='{lid}'")[0]["tz"] == "America/Chicago")
     q(f"update dials set state='Narnia' where list_id='{lid}'")
     check("unknown state -> tz null (owner's zone)", q(f"select tz from dials where list_id='{lid}'")[0]["tz"] is None)
-    w = q("""select recipient_window_ok('America/New_York', '2026-12-15 08:59-05') a, recipient_window_ok('America/New_York', '2026-12-15 09:00-05') b,
-             recipient_window_ok('America/New_York', '2026-12-15 15:59-05') c, recipient_window_ok('America/New_York', '2026-12-15 16:00-05') d,
-             recipient_window_ok('America/New_York', '2026-12-19 10:00-05') e""")[0]
+    w = q("""select recipient_window_ok('America/New_York', '2027-01-19 08:59-05') a, recipient_window_ok('America/New_York', '2027-01-19 09:00-05') b,
+             recipient_window_ok('America/New_York', '2027-01-19 15:59-05') c, recipient_window_ok('America/New_York', '2027-01-19 16:00-05') d,
+             recipient_window_ok('America/New_York', '2027-01-23 10:00-05') e""")[0]
     check("recipient window: 9:00-16:00 local on weekdays only", w == {"a": False, "b": True, "c": True, "d": False, "e": False}, w)
 
     wbox, _ = tmp_box(OWNER, f"win-{TAG}.example")
@@ -448,15 +452,15 @@ def run():
         got = sched_count(lid) == 1
         check(f"window: {label}", got == expect, (got, when))
         T.reset_queue(lid)
-    # owner Caleb is in America/Denver; Tuesday 2026-12-15
-    window_case("NY lead, 08:35 Denver = 10:35 ET -> sends", "NY", "2026-12-15 08:35-07", True)
-    window_case("NY lead, 14:30 Denver = 16:30 ET -> held (recipient window closed)", "NY", "2026-12-15 14:30-07", False)
-    window_case("CA lead, 08:35 Denver = 07:35 PT -> held (too early for them)", "CA", "2026-12-15 08:35-07", False)
-    window_case("CA lead, 10:05 Denver = 09:05 PT -> sends", "CA", "2026-12-15 10:05-07", True)
-    window_case("CA lead, 16:30 Denver = 15:30 PT -> sends", "CA", "2026-12-15 16:30-07", True)
-    window_case("no state: 08:35 Denver -> held (default window 9:00)", None, "2026-12-15 08:35-07", False)
-    window_case("no state: 09:05 Denver -> sends", None, "2026-12-15 09:05-07", True)
-    window_case("TX lead, 08:35 Denver = 09:35 CT -> sends", "TX", "2026-12-15 08:35-07", True)
+    # owner Caleb is in America/Denver; Tuesday 2027-01-19
+    window_case("NY lead, 08:35 Denver = 10:35 ET -> sends", "NY", "2027-01-19 08:35-07", True)
+    window_case("NY lead, 14:30 Denver = 16:30 ET -> held (recipient window closed)", "NY", "2027-01-19 14:30-07", False)
+    window_case("CA lead, 08:35 Denver = 07:35 PT -> held (too early for them)", "CA", "2027-01-19 08:35-07", False)
+    window_case("CA lead, 10:05 Denver = 09:05 PT -> sends", "CA", "2027-01-19 10:05-07", True)
+    window_case("CA lead, 16:30 Denver = 15:30 PT -> sends", "CA", "2027-01-19 16:30-07", True)
+    window_case("no state: 08:35 Denver -> held (default window 9:00)", None, "2027-01-19 08:35-07", False)
+    window_case("no state: 09:05 Denver -> sends", None, "2027-01-19 09:05-07", True)
+    window_case("TX lead, 08:35 Denver = 09:35 CT -> sends", "TX", "2027-01-19 08:35-07", True)
 
     park(); q(f"delete from email_accounts where label='TEST-HARD-BOX-{TAG}'")
     # per-domain daily cap: three mailboxes on one sending domain, cap 2/day in total
@@ -464,14 +468,14 @@ def run():
     boxes = [tmp_box(OWNER, dd)[0] for _ in range(3)]
     q("insert into app_secrets(key,value) values ('domain_daily_cap','2') on conflict (key) do update set value='2'")
     lid = new_list(OWNER, [dict(email=f"hardtest-dc{i}-{TAG}@example.com", **COPY) for i in range(6)])
-    activate(OWNER, lid, "2026-12-16")
-    t0 = "2026-12-16 09:00-07"
-    q(f"select sequence_dispatch(g) from generate_series('{t0}'::timestamptz, '2026-12-16 15:00-07', interval '5 minutes') g")
+    activate(OWNER, lid, "2027-01-20")
+    t0 = "2027-01-20 09:00-07"
+    q(f"select sequence_dispatch(g) from generate_series('{t0}'::timestamptz, '2027-01-20 15:00-07', interval '5 minutes') g")
     check("domain cap: 3 mailboxes on one domain together send at most the configured cap (2)", sched_count(lid) == 2, sched_count(lid))
-    check("domain_used_today counts all mailboxes on the domain", q(f"select domain_used_today('{boxes[0]}', '2026-12-16 12:00-07') n")[0]["n"] == 2)
+    check("domain_used_today counts all mailboxes on the domain", q(f"select domain_used_today('{boxes[0]}', '2027-01-20 12:00-07') n")[0]["n"] == 2)
     q("update app_secrets set value='60' where key='domain_daily_cap'")
     T.reset_queue(lid)
-    q(f"select sequence_dispatch(g) from generate_series('2026-12-16 09:00-07'::timestamptz, '2026-12-16 16:30-07', interval '5 minutes') g")
+    q(f"select sequence_dispatch(g) from generate_series('2027-01-20 09:00-07'::timestamptz, '2027-01-20 16:30-07', interval '5 minutes') g")
     check("domain cap default 60: the 3 mailboxes then send up to their own caps", sched_count(lid) > 2, sched_count(lid))
     q("delete from app_secrets where key='domain_daily_cap'")
     check("domain_cap() defaults to 60", q("select domain_cap() c")[0]["c"] == 60)
@@ -479,19 +483,19 @@ def run():
     q(f"delete from email_accounts where label='TEST-HARD-BOX-{TAG}'")
     # new-mailbox ramp: 2 on the first day, +1 per day, never above the normal cap
     park()
-    rb, _ = tmp_box(OWNER, f"ramp-{TAG}.example", ramp="2026-12-17")
-    caps = q(f"""select mailbox_day_cap('{rb}', '2026-12-17 10:00-07') d0, mailbox_day_cap('{rb}', '2026-12-18 10:00-07') d1,
-                 mailbox_day_cap('{rb}', '2026-12-21 10:00-07') d4, mailbox_day_cap('{rb}', '2026-12-16 10:00-07') before,
-                 mailbox_day_cap('{rb}', '2027-02-01 10:00-07') late""")[0]
+    rb, _ = tmp_box(OWNER, f"ramp-{TAG}.example", ramp="2027-01-21")
+    caps = q(f"""select mailbox_day_cap('{rb}', '2027-01-21 10:00-07') d0, mailbox_day_cap('{rb}', '2027-01-22 10:00-07') d1,
+                 mailbox_day_cap('{rb}', '2027-01-25 10:00-07') d4, mailbox_day_cap('{rb}', '2027-01-20 10:00-07') before,
+                 mailbox_day_cap('{rb}', '2027-03-08 10:00-07') late""")[0]
     check("ramp: cap = 2 + days since ramp_start, never above 20", caps == {"d0": 2, "d1": 3, "d4": 6, "before": 2, "late": 20}, caps)
     q(f"update email_accounts set ramp_start=null where id='{rb}'")
     check("no ramp_start: normal cap", q(f"select mailbox_day_cap('{rb}') c")[0]["c"] == 20)
-    q(f"update email_accounts set ramp_start='2026-12-17', daily_send_limit=3 where id='{rb}'")
-    check("ramp never exceeds the mailbox's own limit", q(f"select mailbox_day_cap('{rb}', '2026-12-30 10:00-07') c")[0]["c"] == 3)
+    q(f"update email_accounts set ramp_start='2027-01-21', daily_send_limit=3 where id='{rb}'")
+    check("ramp never exceeds the mailbox's own limit", q(f"select mailbox_day_cap('{rb}', '2027-02-03 10:00-07') c")[0]["c"] == 3)
     q(f"update email_accounts set daily_send_limit=null where id='{rb}'")
     lid = new_list(OWNER, [dict(email=f"hardtest-rp{i}-{TAG}@example.com", **COPY) for i in range(6)])
-    activate(OWNER, lid, "2026-12-17")
-    q(f"select sequence_dispatch(g) from generate_series('2026-12-17 09:00-07'::timestamptz, '2026-12-17 15:00-07', interval '5 minutes') g")
+    activate(OWNER, lid, "2027-01-21")
+    q(f"select sequence_dispatch(g) from generate_series('2027-01-21 09:00-07'::timestamptz, '2027-01-21 15:00-07', interval '5 minutes') g")
     check("ramp: the dispatcher sends only 2 on the first ramp day from the new mailbox", sched_count(lid) == 2, sched_count(lid))
     q(f"delete from scheduled_emails where account_id='{rb}'"); q(f"delete from email_accounts where label='TEST-HARD-BOX-{TAG}'")
 
@@ -523,14 +527,14 @@ def run():
     qbox, _ = tmp_box(OWNER, f"pl-{TAG}.example")
     lead = [dict(email=f"hardtest-pl-{TAG}@example.com", **COPY)]
     lid_q = new_list(OWNER, lead)
-    activate(OWNER, lid_q, "2026-12-14")
+    activate(OWNER, lid_q, "2027-01-18")
     q(f"update dial_lists set send_paused_reason='Auto-paused: bounce rate 9%' where id='{lid_q}'")
-    q("select sequence_dispatch('2026-12-14 10:00-07')")
+    q("select sequence_dispatch('2027-01-18 10:00-07')")
     check("dispatcher skips a paused list", sched_count(lid_q) == 0)
     check("intern cannot resume", rpc(OWNER, "resume_sending", p_kind="list", p_id=lid_q)[0] != 200)
     code, res = rpc(ADMIN, "resume_sending", p_kind="list", p_id=lid_q)
     check("admin resumes a list", code == 200 and q(f"select send_paused_reason r from dial_lists where id='{lid_q}'")[0]["r"] is None, (code, res))
-    q("select sequence_dispatch('2026-12-14 10:10-07')")
+    q("select sequence_dispatch('2027-01-18 10:10-07')")
     check("...and the dispatcher sends again", sched_count(lid_q) == 1)
     T.reset_queue(lid_q)
     code, res = rpc(ADMIN, "resume_sending", p_kind="mailbox", p_id=b)
@@ -545,9 +549,9 @@ def run():
     park()
     dbox, _ = tmp_box(OWNER, f"del-{TAG}.example")
     lid = new_list(OWNER, [dict(email=f"hardtest-dl1-{TAG}@example.com", **COPY), dict(email=f"hardtest-dl2-{TAG}@example.com", **COPY)])
-    activate(OWNER, lid, "2026-12-11")
+    activate(OWNER, lid, "2027-01-15")
     q(f"update dials set sender_account_id='{dbox}' where list_id='{lid}'")
-    q("select sequence_dispatch(g) from generate_series('2026-12-11 09:00-07'::timestamptz, '2026-12-11 12:00-07', interval '5 minutes') g")
+    q("select sequence_dispatch(g) from generate_series('2027-01-15 09:00-07'::timestamptz, '2027-01-15 12:00-07', interval '5 minutes') g")
     check("setup: two sends queued", sched_count(lid) == 2, sched_count(lid))
     one = q(f"select d.id from dials d join sequence_tasks t on t.dial_id=d.id where d.list_id='{lid}' and t.status='queued' limit 1")[0]["id"]
     q(f"delete from dials where id='{one}'")
@@ -655,7 +659,7 @@ def round3():
     # soft bounce counters come from the real inbound path
     sb_box = q(f"select id from email_accounts where owner_id='{uid(CALEB)}' order by email_address limit 1")[0]["id"]
     em = f"hardtest-sb-{TAG}@example.com"
-    lid = new_list(CALEB, [dict(email=em, **COPY)]); activate(CALEB, lid, "2026-12-10")
+    lid = new_list(CALEB, [dict(email=em, **COPY)]); activate(CALEB, lid, "2027-01-14")
     q(f"update dials set sender_account_id='{sb_box}', email_1_message_id='<hard-sent>' where list_id='{lid}'")
     def inbound3(frm, subject, body, thread=None, reply_to=None, auto=False):
         cols = ["account_id", "message_id", "direction", "from_address", "subject", "body_text", "snippet", "sent_at", "to_addresses", "is_read", "is_auto_reply"]
@@ -667,7 +671,7 @@ def round3():
     d = q(f"select bounce_kind, soft_bounces, seq_state from dials where email='{em}'")[0]
     check("soft bounce is recorded as soft, and a second one counts as repeated", d == {"bounce_kind": "soft", "soft_bounces": 2, "seq_state": "bounced"}, d)
     em2 = f"hardtest-hb-{TAG}@example.com"
-    lid = new_list(CALEB, [dict(email=em2, **COPY)]); activate(CALEB, lid, "2026-12-10")
+    lid = new_list(CALEB, [dict(email=em2, **COPY)]); activate(CALEB, lid, "2027-01-14")
     q(f"update dials set sender_account_id='{sb_box}', email_1_message_id='<hard-sent>' where list_id='{lid}'")
     inbound3("mailer-daemon@hardtest-mail.example", "Undelivered Mail Returned to Sender", f"Final-Recipient: rfc822; {em2}\n550 5.1.1 <{em2}>: user unknown")
     check("hard bounce is recorded as hard", q(f"select bounce_kind from dials where email='{em2}'")[0]["bounce_kind"] == "hard")
@@ -676,7 +680,7 @@ def round3():
     dom = f"co-{TAG}.hardtest.org"
     leads = [f"alpha@{dom}", f"beta-{TAG}@thread-{TAG}.hardtest.org", f"gamma{TAG}@gmail.com", f"delta-{TAG}@third-{TAG}.hardtest.org", f"eps-{TAG}@fourth-{TAG}.hardtest.org"]
     for e in leads: seed_mv(e, "ok")
-    lid = new_list(CALEB, [dict(email=e, **COPY) for e in leads]); activate(CALEB, lid, "2026-12-10")
+    lid = new_list(CALEB, [dict(email=e, **COPY) for e in leads]); activate(CALEB, lid, "2027-01-14")
     th = str(uuid.uuid4())
     q(f"update dials set sender_account_id='{sb_box}', email_1_message_id='<hard-sent-'||left(id::text,8)||'>' where list_id='{lid}'")
     q(f"update dials set email_1_thread_id='{th}' where list_id='{lid}' and email='{leads[1]}'")
@@ -854,7 +858,7 @@ def round4():
         q(f"insert into email_messages ({', '.join(cols)}) values ({', '.join(vals)}) returning id"); 
     def lead(tag, dom=None):
         em = f"r4-{tag}-{TAG}@{dom or f'r4{tag}{TAG}.hardtest.org'}"; seed_mv(em, "ok")
-        lid = new_list(CALEB, [dict(email=em, **COPY)]); activate(CALEB, lid, "2026-12-10")
+        lid = new_list(CALEB, [dict(email=em, **COPY)]); activate(CALEB, lid, "2027-01-14")
         q(f"update dials set sender_account_id='{sbx}', email_1_message_id='<hard-sent-r4-{tag}>' where list_id='{lid}'")
         return em, lid
     st = lambda em: q(f"select seq_state s from dials where email='{em}'")[0]["s"]
@@ -915,7 +919,7 @@ def round4():
     row = q(f"select send_paused_reason r, bounce_check_from > now() - interval '1 minute' f from dial_lists where id='{lid}'")[0]
     check("...and Resume clears it and restarts the bounce window", code in (200, 204) and row["r"] is None and row["f"] is True, (code, res, row))
     check("Resume on something that is not paused still says so", rpc(ADMIN, "campaign_resume", p_list=lid)[0] in (400, 409, 500))
-    q(f"update dials set seq_state='active', seq_day0='2026-12-10' where id=(select id from dials where list_id='{lid}' order by created_at limit 1)")
+    q(f"update dials set seq_state='active', seq_day0='2027-01-14' where id=(select id from dials where list_id='{lid}' order by created_at limit 1)")
     c = camp()
     check("Campaigns: a partly launched campaign shows Running with x of y started", c and c["status"] == "live" and c["counts"]["started"] == 1 and c["counts"]["ready"] == 2, c and (c["status"], c["counts"]))
     code, _ = rpc(ADMIN, "campaign_pause", p_list=lid)

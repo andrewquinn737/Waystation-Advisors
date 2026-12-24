@@ -55,7 +55,7 @@ export function initDialsHome({ profile, getList, getDials, openCard, isSheet, i
   // ---- tasks (my_followups) -------------------------------------------------------------------------------------
   const rank = (t) => (t.kind === "reply" ? 0 : 1);
   async function loadFollowups() {
-    const { data, error } = await supabase.from("my_followups").select("*").limit(500);
+    const { data, error } = await supabase.from("my_followups").select("*").eq("owner_id", profile.id).limit(500);
     if (error) { followErr = "Couldn't load follow-ups."; firstLoadDone = true; if (isSheet()) renderSheet(); return; }
     const fresh = (data || []).filter((t) => KIND[t.kind] && !["done", "skipped"].includes(t.status) && (!t.owner_id || t.owner_id === profile.id))
       .map((t, i) => ({ t, i })).sort((a, b) => rank(a.t) - rank(b.t) || String(a.t.due_on).localeCompare(String(b.t.due_on)) || a.i - b.i).map((x) => x.t);

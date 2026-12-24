@@ -111,7 +111,7 @@ def call_logging(b):
         p.wait_for_timeout(1500)
     before = int(m0.group(1))
     p.goto(BASE + "dials.html"); p.wait_for_timeout(3500)
-    p.click("#dialsTableWrap [data-dial-id], #dialsTableWrap .dh-row"); p.wait_for_timeout(1200)
+    p.click("#dialsTableWrap .clickable-row:visible"); p.wait_for_timeout(1200)
     did = p.evaluate("(document.querySelector('#dialModalBackdrop .contact-action-call')||{dataset:{}}).dataset.dialId")
     state0 = q(f"select contact_status, called_today_date, contacted_mobile_date, contacted_company_date from dials where id='{did}'")[0] if did else None
     n0 = q(f"select count(*) n from call_status_changes where user_id='{u}'")[0]["n"]
@@ -124,7 +124,7 @@ def call_logging(b):
     check("call lock (UI): no calls row created", q("select count(*) n from calls")[0]["n"] == calls0)
     p.click("#noticeCloseBtn"); p.wait_for_timeout(500)
     if not p.is_visible("#dialModalBackdrop .dial-outcome >> nth=0"):
-        p.goto(BASE + "dials.html"); p.wait_for_timeout(3000); p.click("#dialsTableWrap [data-dial-id], #dialsTableWrap .dh-row"); p.wait_for_timeout(1200)
+        p.goto(BASE + "dials.html"); p.wait_for_timeout(3000); p.click("#dialsTableWrap .clickable-row:visible"); p.wait_for_timeout(1200)
     p.click("#dialModalBackdrop .dial-outcome:has-text('No answer')"); p.wait_for_timeout(2500)
     n1 = q(f"select count(*) n from call_status_changes where user_id='{u}'")[0]["n"]
     check("outcome 'No answer' writes one call_status_changes row for the intern", n1 == n0 + 1, (n0, n1))

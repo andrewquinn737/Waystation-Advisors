@@ -196,7 +196,7 @@ def callbacks(b):
     print("-- J. callbacks (time picker, call sheet, Profile list)")
     name = "Brian Skoubye"; u = uid(name)
     ctx, p, errs = session(b, name); p.goto(BASE + "dials.html"); p.wait_for_timeout(3500)
-    p.click("#dialsTableWrap [data-dial-id], #dialsTableWrap .dh-row"); p.wait_for_timeout(1500)
+    p.click("#dialsTableWrap .clickable-row:visible"); p.wait_for_timeout(1500)
     did = p.evaluate("(document.querySelector('#dialModalBackdrop .contact-action-call')||{dataset:{}}).dataset.dialId")
     orig = q(f"select contact_status, callback_at, callback_user_id, called_today_date, contacted_mobile_date, contacted_company_date from dials where id='{did}'")[0]
     ncsc = q(f"select count(*) n from call_status_changes where user_id='{u}'")[0]["n"]

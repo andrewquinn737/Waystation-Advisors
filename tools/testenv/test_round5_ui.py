@@ -32,7 +32,7 @@ def contrast_checks(b):
         p.goto(BASE + "admin.html#accounts"); p.wait_for_selector("#mbxAddToggle", timeout=30000); p.wait_for_timeout(800)
         for sel, nm in (("#signOutBtn", "Log out"), (".role-badge", "role badge"), ("#mbxAddToggle", "Add account")):
             check(f"{scheme}: {nm} >= 4.5:1", contrast(p, sel) >= 4.5, contrast(p, sel))
-        p.goto(BASE + "dials.html"); rows(p, ".dh-row"); p.locator(".dh-row").first.click(); p.wait_for_selector(".dial-status-btn", timeout=15000)
+        p.goto(BASE + "dials.html"); rows(p, "#dialsTableWrap .clickable-row:visible"); p.locator("#dialsTableWrap .clickable-row:visible").first.click(); p.wait_for_selector(".dial-status-btn", timeout=15000)
         check(f"{scheme}: status pill >= 4.5:1", contrast(p, ".dial-status-btn") >= 4.5, contrast(p, ".dial-status-btn"))
         if p.locator(".dial-modal a").count(): check(f"{scheme}: dial-card links >= 4.5:1", contrast(p, ".dial-modal a") >= 4.5, contrast(p, ".dial-modal a"))
         p.keyboard.press("Escape")
@@ -57,12 +57,12 @@ def taps(b):
     p.goto(BASE + "login.html"); p.wait_for_timeout(1200)
     check("login: every control is >= 44px", p.evaluate(TAP_JS) == [], p.evaluate(TAP_JS))
     login(p, "admin")
-    steps = [("Calls list", "dials", ".dh-row", None), ("Profile", "profile", "#callsThisWeekText", None), ("Clients list", "clients", ".mobile-card:not(.skeleton-card)", None),
+    steps = [("Calls list", "dials", "#dialsTableWrap .clickable-row:visible", None), ("Profile", "profile", "#callsThisWeekText", None), ("Clients list", "clients", ".mobile-card:not(.skeleton-card)", None),
              ("Inbox list", "messages", ".message-thread-row", None), ("Admin", "admin", ".cp-row, .ad-empty", None)]
     for name, pg, sel, _ in steps:
         p.goto(BASE + pg + ".html"); rows(p, sel); p.wait_for_timeout(800)
         bad = p.evaluate(TAP_JS); check(f"{name}: every control is >= 44px", bad == [], bad[:8])
-    p.goto(BASE + "dials.html"); rows(p, ".dh-row"); p.locator(".dh-row").first.click(); p.wait_for_selector("#dialModalBackdrop:not(.hidden)"); p.wait_for_timeout(1000)
+    p.goto(BASE + "dials.html"); rows(p, "#dialsTableWrap .clickable-row:visible"); p.locator("#dialsTableWrap .clickable-row:visible").first.click(); p.wait_for_selector("#dialModalBackdrop:not(.hidden)"); p.wait_for_timeout(1000)
     # the company card was put back to the live CRM look (28px icon buttons, no 44px targets): no tap-size assertion on it
     p.keyboard.press("Escape")
     p.goto(BASE + "clients.html"); rows(p, ".mobile-card:not(.skeleton-card)"); p.locator(".mobile-card:not(.skeleton-card)").first.click(); p.wait_for_selector("#clientModal:not(.hidden)"); p.wait_for_timeout(800)
@@ -87,10 +87,10 @@ def layout(b):
     check("nothing was launched, paused or resumed", attempts == [], attempts)
     ctx.close()
     ctx = b.new_context(viewport={"width": 375, "height": 812}, user_agent=UA_PHONE, has_touch=True, is_mobile=True); errs = []; p = new_page(ctx, errs); login(p, "admin")
-    p.goto(BASE + "dials.html"); rows(p, ".dh-row")
-    cut = p.evaluate("[...document.querySelectorAll('.dh-meta')].filter(e => e.scrollWidth > e.clientWidth + 1).length")
+    p.goto(BASE + "dials.html"); rows(p, "#dialsTableWrap .clickable-row:visible")
+    cut = p.evaluate("[...document.querySelectorAll('#dialsTableWrap .mc-sub, #dialsTableWrap .tag-pill')].filter(e => e.scrollWidth > e.clientWidth + 1).length")
     check("phone Calls list: callback times / days late are not cut off", cut == 0, cut)
-    p.locator(".dh-row").first.click(); p.wait_for_selector("#dialModalBackdrop:not(.hidden)"); p.wait_for_timeout(1000)
+    p.locator("#dialsTableWrap .clickable-row:visible").first.click(); p.wait_for_selector("#dialModalBackdrop:not(.hidden)"); p.wait_for_timeout(1000)
     txt = p.inner_text("#dialModalBackdrop")
     check("dial card: live layout, the status pill is there", p.locator("#dialStatusBtn").count() == 1, txt[:200])
     p.keyboard.press("Escape")

@@ -5,17 +5,29 @@ import { getMailboxPassword } from "../_shared/mailboxSecret.ts";
 import { usesMsOauth, getMsToken, xoauth2String } from "../_shared/msOauth.ts";
 import { usesGoogleOauth, googleXoauth } from "../_shared/googleOauth.ts";
 import { hostIsPrivate } from "../_shared/hostGuard.ts";
-import { imapConnect, imapLogin, imapAuthXoauth2, imapSelect, imapSearchUidsSince, imapFetchRaw, imapLogout } from "./imap.ts";
+import { imapConnect, imapLogin, imapAuthXoauth2, imapSelect, imapSearchUidsSince, imapFetchRaw, imapLogout, type ImapConn } from "./imap.ts";
 
 const CRON_SHARED_SECRET = Deno.env.get("CRON_SHARED_SECRET") ?? "";
+// Mailboxes are claimed from the database a few at a time (claim_email_accounts:
+// stalest first, with a lease so two runs never read the same one) and read
+// SYNC_CONCURRENCY at once. pg_cron starts several runs a minute (see the
+// email-sync-poll job), so more mailboxes means more runs, not one longer run.
+const SYNC_CONCURRENCY = 5;
+const RUN_BUDGET_MS = 50_000; // stop claiming new mailboxes after this
+const SOFT_ACCOUNT_MS = 20_000; // stop reading a busy mailbox and save progress
+const HARD_ACCOUNT_MS = 35_000; // give up on a mailbox that stopped answering
+const LEASE_SECONDS = 60; // must outlast HARD_ACCOUNT_MS
+const CRON_FRESH_SECONDS = 90; // background: leave a mailbox read this recently alone
+const USER_FRESH_SECONDS = 20; // same, when a person opens Messages or taps Sync now
 // Kept small deliberately — a single invocation has a real memory/CPU
 // budget (a 200-message-per-account backfill across several accounts hit
-// WORKER_RESOURCE_LIMIT in testing). pg_cron calls this every 2 minutes and
-// each run resumes from the last_uid watermark, so a low cap only slows a
-// fresh mailbox's first backfill; new mail is never delayed.
+// WORKER_RESOURCE_LIMIT in testing). Each run resumes from the last_uid
+// watermark, so a low cap only slows a fresh mailbox's first backfill.
 const INITIAL_BACKFILL_COUNT = 15;
 const MAX_MESSAGES_PER_RUN = 25;
-const MAX_RAW_MESSAGE_BYTES = 5 * 1024 * 1024;
+// Only a preview is stored, so read just the start of each message: headers and
+// text come first, attachments after. Keeps memory flat with several at once.
+const PREVIEW_BYTES = 256 * 1024;
 // Warm-up spam is checked by fetching just the Subject header (a few hundred
 // bytes) so it costs almost nothing and never eats into the real-message cap
 // above — otherwise a flood of warm-up mail would delay genuine replies.
@@ -65,11 +77,17 @@ function addrList(list: unknown): { address: string; name?: string }[] {
   return out;
 }
 
-async function syncOneAccount(admin: ReturnType<typeof createClient>, account: Record<string, any>) {
+// `held` lets the caller close the connection when the hard time limit passes.
+interface Held { conn?: ImapConn; expired?: boolean }
+
+async function syncOneAccount(admin: ReturnType<typeof createClient>, account: Record<string, any>, held: Held) {
+  const startedAt = Date.now();
   if (await hostIsPrivate(account.imap_host)) throw new Error("Mail server resolves to a private address; sync is blocked.");
   const password = await getMailboxPassword(admin as any, account as any);
   const c = await imapConnect(account.imap_host, account.imap_port);
+  held.conn = c;
   try {
+    if (held.expired) throw new Error("Timed out connecting to the mail server.");
     if (usesGoogleOauth(account)) await imapAuthXoauth2(c, await googleXoauth(account)); else if (usesMsOauth(account)) await imapAuthXoauth2(c, xoauth2String(account.username, await getMsToken(account.username))); else await imapLogin(c, account.username, password);
     const { exists, uidValidity } = await imapSelect(c, "INBOX");
 
@@ -78,18 +96,19 @@ async function syncOneAccount(admin: ReturnType<typeof createClient>, account: R
       sinceUid = 0;
     }
 
-    const uids = await imapSearchUidsSince(c, sinceUid);
+    // "n:*" always returns the newest message even when it is older than n, so
+    // drop what was already read; otherwise every idle mailbox re-reads one email.
+    const uids = (await imapSearchUidsSince(c, sinceUid)).filter((u) => u > sinceUid);
     const cap = sinceUid === 0 ? INITIAL_BACKFILL_COUNT : MAX_MESSAGES_PER_RUN;
 
     let maxUidSeen = sinceUid;
     let inserted = 0;
     let processed = 0;
     let scanned = 0;
-    let skippedLarge = 0;
     let skippedSpam = 0;
     let truncated = false;
     for (const uid of uids) {
-      if (scanned >= MAX_HEADER_SCANS_PER_RUN || processed >= cap) {
+      if (scanned >= MAX_HEADER_SCANS_PER_RUN || processed >= cap || Date.now() - startedAt > SOFT_ACCOUNT_MS) {
         truncated = true;
         break;
       }
@@ -99,8 +118,10 @@ async function syncOneAccount(admin: ReturnType<typeof createClient>, account: R
       // here (watermark still advances so it is never fetched again).
       const head = await imapFetchRaw(c, uid, "HEADER.FIELDS (SUBJECT)");
       if (head.length > 0) {
-        const headParsed = await simpleParser(Buffer.from(head));
-        if (isWarmupSpam(headParsed.subject as string | undefined)) {
+        // Only decode the header when it is actually encoded.
+        const rawHead = new TextDecoder().decode(head).replace(/\r?\n[ \t]/g, "");
+        const subject = rawHead.includes("=?") ? ((await simpleParser(Buffer.from(head))).subject as string | undefined) : rawHead;
+        if (isWarmupSpam(subject)) {
           skippedSpam += 1;
           maxUidSeen = Math.max(maxUidSeen, uid);
           continue;
@@ -108,13 +129,8 @@ async function syncOneAccount(admin: ReturnType<typeof createClient>, account: R
       }
       processed += 1;
 
-      const raw = await imapFetchRaw(c, uid);
+      const raw = await imapFetchRaw(c, uid, "", PREVIEW_BYTES);
       if (raw.length === 0) {
-        maxUidSeen = Math.max(maxUidSeen, uid);
-        continue;
-      }
-      if (raw.length > MAX_RAW_MESSAGE_BYTES) {
-        skippedLarge += 1;
         maxUidSeen = Math.max(maxUidSeen, uid);
         continue;
       }
@@ -184,11 +200,15 @@ async function syncOneAccount(admin: ReturnType<typeof createClient>, account: R
       const hdr = (n: string) => String(parsed.headers?.get(n) ?? "").toLowerCase();
       const isAutoReply = (hdr("auto-submitted") !== "" && hdr("auto-submitted") !== "no") || parsed.headers?.has("x-autoreply") || parsed.headers?.has("x-autorespond") || /auto[_-]?reply/.test(hdr("precedence"));
 
-      const snippet = ((parsed.text as string) || "").replace(/\s+/g, " ").trim().slice(0, 200);
+      const plain = ((parsed.text as string) || (typeof parsed.html === "string" ? parsed.html.replace(/<(style|script)[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, " ") : "")).replace(/[ \t]+/g, " ").trim();
+      const snippet = plain.replace(/\s+/g, " ").slice(0, 200);
+      // Bounce notices name the failed address in a machine-readable part; keep it next to the text.
+      const isBounce = /^(mailer-daemon|postmaster|mail-daemon)@/i.test(fromAddr || "") || /undeliver|delivery status notification|delivery has failed|returned mail|failure notice/i.test(parsed.subject || "");
+      const dsn = isBounce ? (Buffer.from(raw).toString("latin1").match(/^(Final-Recipient|Original-Recipient|Status|Action|Diagnostic-Code|X-Failed-Recipients):.*$/gim) || []).join("\n").slice(0, 2000) : "";
 
-      // Preview only — no body_text/body_html and no attachment files are
-      // stored; opening the message reads them live from the mailbox by
-      // imap_uid (email-live).
+      // Preview only: the body is on the row just long enough for the database to spot bounces and
+      // "please stop" replies (AFTER INSERT triggers), then cleared below. Opening the message reads it
+      // live from the mailbox by imap_uid (email-live).
       const insertPayload: Record<string, unknown> = {
         account_id: account.id,
         imap_uid: uid,
@@ -200,7 +220,7 @@ async function syncOneAccount(admin: ReturnType<typeof createClient>, account: R
         to_addresses: toAddrs,
         cc_addresses: ccAddrs,
         subject: parsed.subject || null,
-        body_text: null,
+        body_text: (dsn ? dsn + "\n" : "") + plain.slice(0, 8000) || null,
         body_html: null,
         snippet,
         client_id: clientId,
@@ -209,25 +229,56 @@ async function syncOneAccount(admin: ReturnType<typeof createClient>, account: R
       if (threadId) insertPayload.thread_id = threadId;
       if (isAutoReply) insertPayload.is_auto_reply = true;
 
-      const { error: insertErr } = await admin.from("email_messages").insert(insertPayload);
+      let { error: insertErr } = await admin.from("email_messages").insert(insertPayload);
+      if (insertErr && !/duplicate key/i.test(insertErr.message)) {
+        // One retry: a busy moment must not lose the email (the watermark moves on).
+        await new Promise((done) => setTimeout(done, 750));
+        ({ error: insertErr } = await admin.from("email_messages").insert(insertPayload));
+      }
       if (insertErr) {
         if (!/duplicate key/i.test(insertErr.message)) {
           console.error(`email-sync: insert failed for account ${account.id} uid ${uid}:`, insertErr.message);
         }
       } else {
         inserted += 1;
+        // cleared again right away; the nightly cleanup catches any miss
+        await admin.from("email_messages").update({ body_text: null }).eq("account_id", account.id).eq("imap_uid", uid).eq("direction", "inbound");
       }
       maxUidSeen = Math.max(maxUidSeen, uid);
     }
 
     await admin
       .from("email_accounts")
-      .update({ last_uid: maxUidSeen, uidvalidity: uidValidity, last_synced_at: new Date().toISOString(), last_sync_error: null })
+      .update({ last_uid: maxUidSeen, uidvalidity: uidValidity, last_synced_at: new Date().toISOString(), last_sync_error: null, sync_lease_until: null })
       .eq("id", account.id);
 
-    return { account_id: account.id, label: account.label, exists, synced: processed, inserted, skippedLarge, skippedSpam, truncated };
+    return { account_id: account.id, label: account.label, exists, synced: processed, inserted, skippedSpam, truncated };
   } finally {
     await imapLogout(c);
+  }
+}
+
+async function syncWithLimit(admin: ReturnType<typeof createClient>, account: Record<string, any>) {
+  const held: Held = {};
+  let timer: number | undefined;
+  try {
+    return await Promise.race([
+      syncOneAccount(admin, account, held),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          held.expired = true;
+          try { held.conn?.conn.close(); } catch { /* already closed */ }
+          reject(new Error("The mail server took too long to answer."));
+        }, HARD_ACCOUNT_MS);
+      }),
+    ]);
+  } catch (e) {
+    const message = String(e);
+    console.error(`email-sync: account ${account.id} (${account.label}) failed:`, message);
+    await admin.from("email_accounts").update({ last_sync_error: message, last_synced_at: new Date().toISOString(), sync_lease_until: null }).eq("id", account.id);
+    return { account_id: account.id, label: account.label, error: message };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -288,12 +339,14 @@ Deno.serve(async (req: Request) => {
 
   const cronSecret = req.headers.get("x-cron-secret");
   let ownerFilter: string | null = null;
+  let fromCron = true;
 
   if (CRON_SHARED_SECRET && cronSecret === CRON_SHARED_SECRET && body.cleanup) {
     return jsonResponse({ ok: true, cleanup: await runCleanup(admin) });
   }
 
   if (!CRON_SHARED_SECRET || cronSecret !== CRON_SHARED_SECRET) {
+    fromCron = false;
     const authHeader = req.headers.get("Authorization") || "";
     const jwt = authHeader.replace(/^Bearer\s+/i, "").trim();
     if (!jwt) return jsonResponse({ error: "Missing authorization." }, 401);
@@ -306,23 +359,28 @@ Deno.serve(async (req: Request) => {
     if (callerProfile.role !== "admin") ownerFilter = callerData.user.id;
   }
 
-  let query = admin.from("email_accounts").select("*").eq("sync_enabled", true);
-  if (ownerFilter) query = query.eq("owner_id", ownerFilter);
-  if (body.account_id) query = query.eq("id", body.account_id);
-  const { data: accounts, error: acctErr } = await query;
-  if (acctErr) return jsonResponse({ error: acctErr.message }, 500);
-
-  const results = [];
-  for (const account of accounts || []) {
-    try {
-      results.push(await syncOneAccount(admin, account));
-    } catch (e) {
-      const message = String(e);
-      console.error(`email-sync: account ${account.id} (${account.label}) failed:`, message);
-      await admin.from("email_accounts").update({ last_sync_error: message, last_synced_at: new Date().toISOString() }).eq("id", account.id);
-      results.push({ account_id: account.id, label: account.label, error: message });
+  const startedAt = Date.now();
+  const results: unknown[] = [];
+  let claimError: string | null = null;
+  async function worker() {
+    while (!claimError && Date.now() - startedAt < RUN_BUDGET_MS) {
+      const { data, error } = await admin.rpc("claim_email_accounts", {
+        p_limit: 1,
+        p_owner: ownerFilter,
+        p_account: body.account_id ?? null,
+        // Grows with the run's age, so a mailbox read in this run is never due again before the run ends.
+        p_fresh_seconds: body.account_id ? 5 : (fromCron ? CRON_FRESH_SECONDS : USER_FRESH_SECONDS) + Math.ceil((Date.now() - startedAt) / 1000),
+        p_lease_seconds: LEASE_SECONDS,
+      });
+      if (error) { claimError = error.message; return; }
+      const account = (data as Record<string, any>[] | null)?.[0];
+      if (!account) return;
+      results.push(await syncWithLimit(admin, account));
+      if (body.account_id) return;
     }
   }
+  await Promise.all(Array.from({ length: body.account_id ? 1 : SYNC_CONCURRENCY }, worker));
+  if (claimError) return jsonResponse({ error: claimError }, 500);
 
   return jsonResponse({ ok: true, results });
 });

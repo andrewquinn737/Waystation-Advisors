@@ -42,7 +42,7 @@ def round1(b):
     ctx = b.new_context(viewport={"width": 1280, "height": 800}); errs = []; p = new_page(ctx, errs); login(p, "admin")
     # Calls: card buttons muted, readable on hover, clear selected state
     p.goto(BASE + "dials.html"); p.wait_for_timeout(2500)
-    p.locator(".dh-row").first.click(); p.wait_for_selector("#dialStatusBtn", timeout=20000)
+    p.locator("#dialsTableWrap .clickable-row:visible").first.click(); p.wait_for_selector("#dialStatusBtn", timeout=20000)
     check("Calls: the card is the live layout (status pill, phone list with icons; no big call / outcome buttons, no More fold)", p.evaluate("!!document.querySelector('#dialStatusBtn') && !document.querySelector('.dial-call-btn,.dial-outcome,.dial-more') && !!document.querySelector('#dialModalBackdrop .contact-action-call')"))
     check("Calls: the card keeps the live blue accent, not the round 5 slate", p.evaluate("getComputedStyle(document.querySelector('#dialModalBackdrop')).getPropertyValue('--accent').trim() === '#2f5fed'"))
     # Clients: the original gear is back (Accounts visible, Sellers/Buyers/Brokers for admin, Notifications, Advanced) and the header says what is in view
@@ -110,11 +110,15 @@ def round2(b):
         def open_list(k):
             p.goto(BASE + "dials.html"); p.wait_for_selector(".dial-tab", timeout=15000); click_tab(k)
         # -- tab scoping
-        open_list("A")
+        def wait_text(t):   # the TEST server can take many seconds; the check after it still decides pass or fail
+            try: p.wait_for_function("t => (document.querySelector('#dialsTableWrap')||{}).innerText?.includes(t)", arg=t, timeout=25000)
+            except Exception: pass
+        open_list("A"); wait_text("TEST-R2 Co A1")
         txt = p.inner_text("#dialsTableWrap")
         check("Calls: Past due shows only this tab's follow-ups (not other lists')", "TEST-R2 Co A1" in txt and "TEST-R2 Co B1" not in txt, txt[:300])
-        check("Calls: a note says follow-ups are due in other lists, with a way to show them", "due in other lists" in txt and p.locator("[data-scope]").count() == 1, txt[:200])
-        p.click("[data-scope]"); p.wait_for_timeout(400)
+        sc = p.locator("#dialsScopeSlot [data-scope]")   # since 2026-12-07 the note is a warning icon with the count, in the page header
+        check("Calls: the header warns that follow-ups are due on other tabs, with the count", sc.count() == 1 and "due on your other tabs" in (sc.get_attribute("aria-label") or "") and sc.inner_text().strip().isdigit(), sc.count())
+        p.click("[data-scope]"); wait_text("TEST-R2 Co B1")
         check("Calls: 'Show all lists' adds the other tabs' follow-ups", "TEST-R2 Co B1" in p.inner_text("#dialsTableWrap"))
         # -- Show N more has no '(N left)'
         check("Calls: no 'N left' wording on Show more", "left)" not in p.inner_text("#dialsTableWrap"))
@@ -127,7 +131,7 @@ def round2(b):
         p.unroute("**/rest/v1/dials?*list_id=eq.*"); p.click("[data-reload-dials]"); p.wait_for_timeout(2500)
         check("Calls: Retry reloads the list", p.locator(".dials-load-failed").count() == 0 and "TEST-R2 Co B" in p.inner_text("#dialsTableWrap"), p.inner_text("#dialsTableWrap")[:200])
         # -- outcome save failure stays visible
-        open_list("A"); p.locator(".dh-row", has_text="TEST-R2 Co A2").first.locator(".mc-name").click(); p.wait_for_selector("#dialStatusBtn", timeout=20000)
+        open_list("A"); p.locator("#dialsTableWrap .clickable-row:visible", has_text="TEST-R2 Co A2").first.click(); p.wait_for_selector("#dialStatusBtn", timeout=20000)
         p.route("**/rest/v1/dials?id=eq.*", lambda r: r.fulfill(status=500, body='{"message":"new row violates row-level security"}', headers={"content-type": "application/json"}) if r.request.method == "PATCH" else r.continue_())
         pick(p, 'no_response'); p.wait_for_timeout(1500)
         vis = p.is_visible("#dialModalError"); et = p.inner_text("#dialModalError") if vis else ""
@@ -227,15 +231,18 @@ def round3(b):
         check("Calls: Retry reloads the list", p.locator(".dials-load-failed").count() == 0 and "TEST-R3 Co B" in p.inner_text("#dialsTableWrap"))
         # -- missed callbacks are in Past due, later today in Due today, and the banner lists the missed one
         open_list("A")
-        grp = lambda n: p.inner_text(f'[data-g="{n}"]') if p.query_selector(f'[data-g="{n}"]') else ""
-        check("Calls: a callback missed earlier today is in Past due, marked 'Missed callback'", "TEST-R3 Co A1" in grp(1) and "Missed callback" in grp(1), grp(1)[:200])
-        check("Calls: a callback due later today is in Due today", "TEST-R3 Co A2" in grp(2), grp(2)[:200])
+        # one plain sheet since 2026-12-08: every row carries a tag, and the tag sets the order
+        rows = [x for x in p.locator("#dialsTableWrap .clickable-row:visible").all_inner_texts() if "TEST-R3 Co A" in x]
+        row_of = lambda k: next((x for x in rows if f"TEST-R3 Co {k}" in x), "")
+        same_day = sb.test_sql("select (now() at time zone 'America/Denver')::date = ((now() + interval '30 minutes') at time zone 'America/Denver')::date s")[0]["s"]
+        check("Calls: a callback missed earlier today is tagged Overdue", "Overdue" in row_of("A1"), row_of("A1"))
+        check("Calls: a callback due later today is tagged Call today", ("Call today" if same_day else "Callback") in row_of("A2"), row_of("A2"))
         c2 = b.new_context(viewport={"width": 1280, "height": 900}); p2 = new_page(c2, []); login(p2, "admin")   # the banner lists once per day per browser: a fresh browser sees it
         p2.goto(BASE + "dials.html"); p2.wait_for_timeout(3500)
         check("Calls: the callback banner lists the missed one as overdue", "overdue callback" in p2.inner_text("#callbackBanners"), p2.inner_text("#callbackBanners")[:100])
         c2.close()
         # -- failed note save: plain words, never 'Saved', no raw error at the top of the card
-        p.locator(".dh-row", has_text="TEST-R3 Co A0").first.locator(".mc-name").click(); p.wait_for_selector("#dialStatusBtn", timeout=20000)
+        p.locator("#dialsTableWrap .clickable-row:visible", has_text="TEST-R3 Co A0").first.click(); p.wait_for_selector("#dialStatusBtn", timeout=20000)
         p.route("**/rest/v1/dials?id=eq.*", lambda r: r.abort() if r.request.method == "PATCH" else r.continue_())
         p.fill("#d_call_notes_live", "owner wants a call next week"); p.click("#dialModalTitle") if p.query_selector("#dialModalTitle") else p.keyboard.press("Tab"); p.wait_for_timeout(1500)
         msg = p.inner_text("#callNotesSavedMsg") if p.is_visible("#callNotesSavedMsg") else ""
@@ -250,7 +257,7 @@ def round3(b):
         p.click("#dialCancelBtn"); p.wait_for_timeout(500)
         # -- intro: closing the first chooser puts the dial back and removes the placeholder client
         sb.test_sql(f"update dials set industry='Plumbing' where id='{d['A0']}'")
-        open_list("A"); p.locator(".dh-row", has_text="TEST-R3 Co A0").first.locator(".mc-name").click(); p.wait_for_selector("#dialStatusBtn", timeout=20000)
+        open_list("A"); p.locator("#dialsTableWrap .clickable-row:visible", has_text="TEST-R3 Co A0").first.click(); p.wait_for_selector("#dialStatusBtn", timeout=20000)
         pick(p, 'intro_call_scheduled'); p.click('#scheduleIntroCallFromDialBtn'); p.wait_for_selector("#manualIntroBtn", timeout=8000)
         p.click("#introCallPopupClose"); p.wait_for_timeout(1800)
         row = sb.test_sql(f"select contact_status, (select count(*) from clients where source_dial_id='{d['A0']}') c from dials where id='{d['A0']}'")[0]
@@ -264,8 +271,8 @@ def round3(b):
             return { why: m.heldReasons(gate), line: m.describePrepare({ email_sequence: 2, call_sequence: 1, generic_email: 1, gate }) }; }""")
         check("Import result: reasons are real sentences (no '#'), every kind of problem is counted once per lead", hr["why"][0].startswith("Same sentence is in") and "#" not in hr["line"] and hr["why"][0].endswith("(2)") and "(1)" in hr["why"][1] and "generic address like info@" in hr["line"], hr)
         src = open(__import__("os").path.join(__import__("os").path.dirname(__file__), "..", "..", "dealflow-app", "js", "dials.js")).read()
-        hs = open(__import__("os").path.join(__import__("os").path.dirname(__file__), "..", "..", "dealflow-app", "js", "dialsHome.js")).read()
-        check("Calls: 'Next company' follows the call sheet (missed callbacks sit in Past due, first)", "nextCallTarget" in src[src.index("function nextCompanyTarget()"):][:200] and "callQueue()" in hs and "busy_callback" in hs)
+        check("Calls: 'Next company' follows the call sheet, and the missed callback is first on it", "nextCallTarget" in src[src.index("function nextCompanyTarget()"):][:200]
+              and "liveCallQueue()" in src[src.index("function nextCallTarget("):][:200] and "visibleDials()" in src[src.index("function liveCallQueue()"):][:600] and "TEST-R3 Co A1" in rows[0], rows[:1])
         ctx.close()
         # -- Reports default: a team lead sees the team, an admin sees everyone (not an empty table)
         for role in ("lead", "admin"):
@@ -344,7 +351,7 @@ def round4(b):
             if not p.query_selector(f'.dial-tab[data-id="{lid}"]') and p.query_selector("#dialTabMoreBtn"): p.click("#dialTabMoreBtn")
             if p.query_selector(f'.dial-tab[data-id="{lid}"]:not(.active)'): p.click(f'.dial-tab[data-id="{lid}"]:not(.active)')
             p.wait_for_timeout(2500)
-            p.locator(".dh-row", has_text="TEST-R4 Co UT").first.locator(".mc-name").click(); p.wait_for_selector("#dialStatusBtn", timeout=20000)
+            p.locator("#dialsTableWrap .clickable-row:visible", has_text="TEST-R4 Co UT").first.click(); p.wait_for_selector("#dialStatusBtn", timeout=20000)
             # in-call bar open with the card: More, the last outcome and Save can be scrolled to and are not under the bar
             p.evaluate("""async () => { const m = await import('/js/callPanel.js'); window.__pnl = m.openCallPanel({ name: 'X', onHangup() {}, onOutcome: async () => true, onNext() {}, outcomes: [["a", "A"]] }); window.__pnl.ended('Call ended'); }""")
             p.wait_for_timeout(300)
@@ -367,12 +374,12 @@ def round4(b):
             p.keyboard.press("Escape") if False else None
             ctx.close()
         # an unmatched stored state survives an edit
-        ctx = b.new_context(viewport={"width": 1280, "height": 900}); p = new_page(ctx, []); login(p, "admin")
+        ctx = b.new_context(timezone_id="America/New_York", viewport={"width": 1280, "height": 900}); p = new_page(ctx, []); login(p, "admin")
         p.goto(BASE + "dials.html"); p.wait_for_selector(".dial-tab", timeout=15000)
         if not p.query_selector(f'.dial-tab[data-id="{lid}"]') and p.query_selector("#dialTabMoreBtn"): p.click("#dialTabMoreBtn")
         if p.query_selector(f'.dial-tab[data-id="{lid}"]:not(.active)'): p.click(f'.dial-tab[data-id="{lid}"]:not(.active)')
         p.wait_for_timeout(2500)
-        p.locator(".dh-row", has_text="TEST-R4 Co ON").first.locator(".mc-name").click(); p.wait_for_selector("#dialEditBtn", timeout=8000); p.click("#dialEditBtn"); p.wait_for_selector("#d_state")
+        p.locator("#dialsTableWrap .clickable-row:visible", has_text="TEST-R4 Co ON").first.click(); p.wait_for_selector("#dialEditBtn", timeout=8000); p.click("#dialEditBtn"); p.wait_for_selector("#d_state")
         p.fill("#d_city", "Toronto"); p.click("#dialSaveBtn"); p.wait_for_timeout(1500)
         check("Calls: a state that is not in the list ('Ontario') is kept when the dial is edited", sb.test_sql(f"select state s from dials where id='{d_on}'")[0]["s"] == "Ontario")
         # intro revert restores the callback time and the time step is prefilled from it
@@ -442,6 +449,8 @@ def round4(b):
 def run():
     with sync_playwright() as pw:
         b = pw.chromium.launch(channel="chrome", headless=True)
+        if "round2" in sys.argv or "round3" in sys.argv:
+            [fn(b) for n, fn in (("round2", round2), ("round3", round3)) if n in sys.argv]; b.close(); print(f"\n{sum(results)}/{len(results)} passed"); return
         if "round4" in sys.argv:   # just the round-4 checks (fast re-run while fixing)
             round4(b); b.close(); print(f"\n{sum(results)}/{len(results)} passed"); return
         for role in USERS:
@@ -463,6 +472,8 @@ def run():
                 m = items(p, "#pageHeaderMenu .page-header-menu-item")
                 check(f"{role}: Calls menu has Add new, Import, Select, Search, Categories", {"menuAddNewBtn", "menuImportBtn", "menuSelectBtn", "menuSearchBtn", "menuCategoriesBtn"} <= set(m), m)
             p.goto(BASE + "profile.html"); p.wait_for_selector("#pageSettingsBtn", state="visible", timeout=30000); p.wait_for_timeout(1500); p.click("#pageSettingsBtn")
+            if not items(p, "#settingsMenu .page-header-menu-item"):   # the gear shows a few seconds before the page script wires it: click again once it has loaded
+                p.wait_for_timeout(6000); p.click("#pageSettingsBtn")
             try: p.wait_for_function("document.querySelectorAll('#settingsMenu .page-header-menu-item').length && ![...document.querySelectorAll('#settingsMenu .page-header-menu-item')].every(x => x.offsetParent === null)", timeout=10000)
             except Exception: pass
             check(f"{role}: Profile gear has Notifications + Advanced", {"menuNotificationsBtn", "menuAdvancedBtn"} <= set(items(p, "#settingsMenu .page-header-menu-item")), items(p, "#settingsMenu .page-header-menu-item"))

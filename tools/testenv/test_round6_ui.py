@@ -43,7 +43,7 @@ def browser(check):
 
         print("-- Calls: keyboard, search, edit form")
         c, p, errs = ctx_for(b, "admin")
-        p.goto(BASE + "dials.html"); p.wait_for_selector(".dh-row", timeout=40000)
+        p.goto(BASE + "dials.html"); p.wait_for_selector("#dialsTableWrap .clickable-row:visible", timeout=40000)
         p.click("#headerSearchBtn"); p.fill("#dialsSearchInput", "a"); p.wait_for_timeout(2500)
         n = p.locator("tr.clickable-row").count()
         check("search results exist to test", n > 0, n)

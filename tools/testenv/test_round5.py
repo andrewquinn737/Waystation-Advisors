@@ -24,15 +24,15 @@ def rows(p, sel, t=40000):
 def esc_and_focus(b):
     print("-- Esc, focus trap, focus return")
     ctx = b.new_context(viewport={"width": 1280, "height": 800}); errs = []; p = new_page(ctx, errs); login(p, "admin")
-    p.goto(BASE + "dials.html"); rows(p, ".dh-row")
+    p.goto(BASE + "dials.html"); rows(p, "#dialsTableWrap .clickable-row:visible")
     p.click("#pageSettingsBtn"); p.wait_for_timeout(300)
     check("gear menu opens", is_open(p, "#settingsMenu"))
     esc_closes(p, "Calls gear menu", "#settingsMenu", "#pageSettingsBtn")
-    p.locator(".dh-row").first.click(); p.wait_for_selector("#dialModalBackdrop:not(.hidden)"); p.wait_for_timeout(600)
+    p.locator("#dialsTableWrap .clickable-row:visible").first.click(); p.wait_for_selector("#dialModalBackdrop:not(.hidden)"); p.wait_for_timeout(600)
     check("Tab stays inside the dial card (30 presses)", stays_inside(p, "#dialModalBackdrop") == 0)
     p.keyboard.press("Shift+Tab")
     check("Shift+Tab stays inside the dial card", p.evaluate("!!document.activeElement.closest('#dialModalBackdrop')"))
-    esc_closes(p, "dial card", "#dialModalBackdrop", ".dh-row")
+    esc_closes(p, "dial card", "#dialModalBackdrop", "#dialsTableWrap .clickable-row")
     p.evaluate("import('/js/notice.js').then(m => m.showConnectEmailNotice())"); p.wait_for_timeout(500)
     check("'Connect an email first' notice is open", is_open(p, "#noticeModal"))
     check("notice: Tab stays inside", stays_inside(p, "#noticeModal", 8) == 0)
@@ -106,7 +106,7 @@ def admin_sheets(b):
 def network(b):
     print("-- network failure")
     ctx = b.new_context(viewport={"width": 1280, "height": 800}); errs = []; p = new_page(ctx, errs); login(p, "admin")
-    p.goto(BASE + "dials.html"); rows(p, ".dh-row")                       # warms the cached profile
+    p.goto(BASE + "dials.html"); rows(p, "#dialsTableWrap .clickable-row:visible")                       # warms the cached profile
     ctx.route("**/*.supabase.co/rest/v1/**", lambda r: r.abort())
     t = time.time(); p.reload()
     try: p.wait_for_selector("#offlineNotice:not(.hidden), .dials-load-failed, #netFatal", timeout=14000)
@@ -126,8 +126,8 @@ def network(b):
     check("no cache + blocked: friendly full-page error with Retry (not login)", p.locator("#netFatal button").count() == 1 and "login.html" not in p.url, (p.url, body[:150]))
     check("... shown within ~10s, no raw error text", dt < 12 and "TypeError" not in body and "Failed to fetch" not in body, (dt, body[:150]))
     ctx.unroute("**/*.supabase.co/rest/v1/**")
-    p.click("#netFatal button"); p.wait_for_selector(".dh-row", timeout=40000)
-    check("Retry loads the page once the connection is back", "login.html" not in p.url and p.locator(".dh-row").count() > 0)
+    p.click("#netFatal button"); p.wait_for_selector("#dialsTableWrap .clickable-row:visible", timeout=40000)
+    check("Retry loads the page once the connection is back", "login.html" not in p.url and p.locator("#dialsTableWrap .clickable-row:visible").count() > 0)
     # Inbox list error and timeline load error
     ctx.route("**/rest/v1/email_messages*", lambda r: r.abort())
     p.goto(BASE + "messages.html"); p.wait_for_selector("#errorBox:not(.hidden)", timeout=30000); p.wait_for_timeout(500)

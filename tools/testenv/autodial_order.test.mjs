@@ -22,10 +22,10 @@ check("round 6: a try is counted only once the call is really placed (onDialed),
 const run = src.slice(src.indexOf("function runAutodial("), src.indexOf("function handleDeleteDial("));
 check("autodial opens the card before it calls", run.indexOf("openCardFrom") > 0 && run.indexOf("openCardFrom") < run.indexOf("placeCall"));
 check("Next company and autodial share one order", /function nextCompanyTarget\(\)[\s\S]{0,120}nextCallTarget/.test(src));
-const q = home.slice(home.indexOf("callQueue()"), home.indexOf("callQueue()") + 900);
-check("queue = Past due, Due today, Not called yet only", /g\.n > 3/.test(q));
+const q = home.slice(home.indexOf("callQueue({"), home.indexOf("callQueue({") + 900);
+check("queue = Past due, Due today, Not called yet; No Response only when the Powerdialer asks", /callQueue\(\{ noResponse = false \}/.test(q) && /if \(g\.n > 3 && !\(noResponse && g\.n === 7\)\) continue/.test(q));
 check("queue skips LinkedIn / reply steps and callbacks not due yet", /CALL_KINDS\.includes/.test(q) && /it\.cb > dueBy/.test(q));
-check("a callback outcome asks for the time before autodial moves on", /openCallbackModal\(dial, target \? \{ after: \(\) => runAutodial\(target\) \} : \{\}\)/.test(src));
+check("a callback outcome asks for the time before autodial moves on", /openCallbackModal\(dial, [^;]*target \? \{ after: \(\) => runAutodial\(target\) \} : \{\}\)/.test(src));
 const adv = fs.readFileSync(path.join(dir, "advancedSettings.js"), "utf8");
 check("About us email no longer changes the email icon", /export function resolveAboutUsEmailBody\(\) \{\s*return null;/.test(adv));
 for (const f of ["dials.html", "clients.html", "profile.html"]) {
@@ -33,12 +33,13 @@ for (const f of ["dials.html", "clients.html", "profile.html"]) {
   check(`${f}: About us email row is hidden`, /id="aboutUsEmailRow" hidden>/.test(h));
 }
 const cs = fs.readFileSync(path.join(dir, "callSession.js"), "utf8");
-check("a call that rang out (never answered) reports No answer after it is logged", /const unanswered = !answeredAt && !finished;\s*await finish\([^)]*\);\s*if \(unanswered\) opts\.onNoAnswer\?\.\(\)/.test(cs));
+check("a call that rang out (never answered) reports No answer after it is logged", /const unanswered = !answeredAt && !finished;\s*await finish\([^)]*\);\s*if \(unanswered && \(await opts\.onNoAnswer\?\.\(\)\)\)/.test(cs));
 check("a call that never got out is NOT treated as No answer", cs.indexOf("notConnected(c); return;") < cs.indexOf("const unanswered"));
 check("starting a call never hangs waiting for audio (Autodial starts calls without a tap)", /Promise\.race\(\[ctx\.resume\(\)/.test(cs));
-const na = src.slice(src.indexOf("onNoAnswer: () => {"), src.indexOf("onNext: () =>"));
-check("No answer is set automatically only with Autodial on", /if \(!profile\.autodial_enabled\) return;/.test(na));
-check("auto No answer is skipped if the caller already moved on", /currentDial\?\.id === dial\.id/.test(na) && /isCallActive\(\)/.test(na));
-check("auto No answer saves the status, then runs Autodial (second mobile ring first)", na.indexOf('autodialTarget("no_response")') < na.indexOf('updateDialStatus("no_response")') && na.indexOf('updateDialStatus("no_response")') < na.indexOf("runAutodial(target)"));
+const na = src.slice(src.indexOf("onNoAnswer: async () => {"), src.indexOf("onNext: () =>"));
+check("auto No answer never overwrites an outcome the caller already picked", /if \(!\["uncontacted", "no_response"\]\.includes\(st\)\) return false;/.test(na));
+check("auto No answer dials on only with Autodial on, and only from the open card", /onCard && profile\.autodial_enabled \? autodialTarget\("no_response"\) : null/.test(na));
+check("autodial does not carry on if the caller already moved on", /if \(!isCallActive\(\) && currentDial\?\.id === dial\.id\) runAutodial\(target\)/.test(na));
+check("auto No answer saves the status, then runs Autodial (second mobile ring first)", na.indexOf('autodialTarget("no_response")') > 0 && na.indexOf('autodialTarget("no_response")') < na.indexOf('updateDialStatus("no_response"') && na.indexOf("if (!saved) return false") < na.indexOf("runAutodial(target)") && na.indexOf('updateDialStatus("no_response"') < na.indexOf("if (!saved) return false"));
 console.log(`${pass}/${pass + fail} passed`);
 process.exit(fail ? 1 : 0);

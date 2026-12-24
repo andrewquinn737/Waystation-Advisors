@@ -1,5 +1,5 @@
 // verify-email: MillionVerifier API v3 mailbox check, with a 30-day cache (table email_verifications).
-// Service role only (Authorization: Bearer <service role key>), or import verifyEmails() from another function.
+// Service role only (Authorization: Bearer <service role key>), the database job (x-cron-secret), or import verifyEmails() from another function.
 // Policy lives in SQL start_emails(): 'ok' may be emailed; catch_all / unknown / invalid / disposable / error never are.
 // TEST-ONLY shortcut: on any project that is not the live one, @example.com addresses count as 'ok'
 // without calling MillionVerifier (so tests do not spend credits). Never active on live.
@@ -60,6 +60,23 @@ export async function verifyEmails(admin: SupabaseClient, emails: string[]): Pro
 if (import.meta.main) Deno.serve(async (req) => {
   if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
   const key = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+  // The database's own minute job may only ask for one thing: check the addresses waiting for an after-call email.
+  const cron = Deno.env.get("CRON_SHARED_SECRET") || "";
+  if (cron && req.headers.get("x-cron-secret") === cron) {
+    const admin = createClient(Deno.env.get("SUPABASE_URL")!, key);
+    const { data, error } = await admin.rpc("call_emails_to_verify", { p_limit: 100 });
+    if (error) return json({ error: error.message }, 500);
+    const rows = (data || []) as { dial_id: string; email: string }[];
+    const res = new Map((await verifyEmails(admin, rows.map((r) => r.email))).map((v) => [v.email, v]));
+    let checked = 0;
+    for (const r of rows) {
+      const v = res.get(r.email.trim().toLowerCase());
+      if (!v || v.transient) continue;                                // tried again in 10 minutes
+      const { error: e } = await admin.from("dials").update({ mv_result: v.result, mv_checked_at: new Date().toISOString() }).eq("id", r.dial_id).eq("email", r.email);
+      if (!e) checked++;
+    }
+    return json({ asked: rows.length, checked });
+  }
   if ((req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim() !== key) return json({ error: "Service role only." }, 403);
   let body: { emails?: string[] };
   try { body = await req.json(); } catch { return json({ error: "Invalid body" }, 400); }

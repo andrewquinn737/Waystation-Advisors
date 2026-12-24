@@ -24,6 +24,8 @@ def big_csv(n=2100):
     rows.append(",,,,,,,,,,")                                         # blank row
     return "﻿" + "\r\n".join(rows) + "\r\n"
 
+CALEB_ID = sb.test_sql("select id from auth.users where email='test.caleb.hong@example.com'")[0]["id"]
+
 def run():
     with sync_playwright() as pw:
         b = pw.chromium.launch(channel="chrome", headless=True)
@@ -65,7 +67,7 @@ def run():
         p.set_viewport_size({"width": 1100, "height": 900}); p.wait_for_timeout(200)
         # assign to Caleb Hong (intern)
         p.wait_for_function("document.querySelectorAll('#iwAssign option').length>2")
-        p.select_option("#iwAssign", label=re.compile("") if False else p.eval_on_selector_all("#iwAssign option", "o=>o.find(x=>x.textContent.startsWith('Caleb Hong')).textContent"))
+        p.select_option("#iwAssign", value=CALEB_ID)   # the fixture by id: a real person shares the name, so never match on "Caleb Hong"
         names = p.eval_on_selector_all("#iwAssign option", "o=>o.map(x=>x.textContent)")
         check("Assign-to never offers the AI Assistant", not any("AI Assistant" in n for n in names), names[:6])
         # mandate required
@@ -156,9 +158,8 @@ def run():
         check("Retry finishes the sequence setup on the same list", qd["n"] == 4 and qd["s"] == 4, qd)
         p.click("#importDialsCancelBtn")
         # ---- 10,000 rows: sequence setup (set-based, chunked) completes in seconds and never times out
-        adm = sb.test_sql("select id from profiles where full_name='Test Admin'")[0]["id"]
-        lid = sb.test_sql(f"insert into dial_lists(name,dial_type,status,created_by,mandate) values ('TEST-IMPORT-10k','seller','current','{adm}','ma') returning id")[0]["id"]
-        sb.test_sql(f"insert into dials(list_id,created_by,company_name,email,mobile_phone,contact_status) select '{lid}','{adm}','TEST-IMPORT P'||g, case when g%5=0 then 'info@p'||g||'.com' else 'o'||g||'@p'||g||'.com' end, '(999) 556-'||lpad(g::text,5,'0'), 'uncontacted' from generate_series(1,10000) g")
+        lid = sb.test_sql(f"insert into dial_lists(name,dial_type,status,created_by,mandate) values ('TEST-IMPORT-10k','seller','current','{CALEB_ID}','ma') returning id")[0]["id"]
+        sb.test_sql(f"insert into dials(list_id,created_by,company_name,email,mobile_phone,contact_status) select '{lid}','{CALEB_ID}','TEST-IMPORT P'||g, case when g%5=0 then 'info@p'||g||'.com' else 'o'||g||'@p'||g||'.com' end, '(999) 556-'||lpad(g::text,5,'0'), 'uncontacted' from generate_series(1,10000) g")
         p.goto(BASE + "dials.html"); p.wait_for_timeout(1500)
         t2 = time.time()
         out = p.evaluate("""async (lid) => { const m = await import('/js/copyReview.js'); const left = []; try { const r = await m.prepareList(lid, (n) => left.push(n)); return {r: {e: r.email_sequence, b: r.call_sequence}, chunks: left.length}; } catch (e) { return {err: String(e.message || e)}; } }""", lid)

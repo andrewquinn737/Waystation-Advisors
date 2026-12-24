@@ -37,6 +37,7 @@ import { showNotice, showToast } from "./notice.js";
 import { msg as friendlyMsg } from "./copyCommon.js";
 import { keepRecordingForDial, discardRecordingsForDial, signedRecordingUrl } from "./callRecordings.js";
 import { initDialsHome } from "./dialsHome.js";
+import { showCallEmailStatus } from "./callEmailStatus.js";
 import { seqBadgeHTML, seqPanelHTML, wireSeqPanel, mountMandatePicker, defaultMandateForBuyer, prepareList, describePrepare, runSequenceSetupFlow } from "./copyReview.js";
 
 const session = await requireSession();
@@ -3090,7 +3091,7 @@ function renderDialModal() {
         <h2>${escapeHtml(isCreate ? "New dial" : dialDisplayName(currentDial))}</h2>
         ${subtitleHTML ? `<div class="dial-modal-subtitle">${subtitleHTML}</div>` : ""}
         ${isViewingExisting && profile.powerdialer_enabled && !power.running && powerOk(currentDial) ? `<div class="dial-power-row"><button type="button" class="dial-power-btn" id="powerFromHereBtn">&#9654; Powerdialer from here</button></div>` : ""}
-        ${isViewingExisting ? seqPanelHTML(currentDial) : ""}
+        ${isViewingExisting ? seqPanelHTML(currentDial) + `<div class="seq-panel hidden" id="callEmailStatus" data-dial="${escapeHtml(currentDial.id)}"></div>` : ""}
       </div>
       <div class="dial-modal-header-right">
         <div class="dial-modal-header-actions">
@@ -3143,6 +3144,7 @@ function renderDialModal() {
     startPower(d);
   });
   if (isViewingExisting) {
+    showCallEmailStatus(currentDial.id);
     wireSeqPanel(currentDial, (d) => {
       const i = dials.findIndex((x) => x.id === d.id);
       if (i >= 0) Object.assign(dials[i], { seq_state: d.seq_state, seq_stop_reason: d.seq_stop_reason });
