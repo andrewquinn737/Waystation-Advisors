@@ -6,6 +6,7 @@ do $$
 declare owner uuid; lst uuid; d1 uuid; d2 uuid; d3 uuid; d4 uuid; n4 int; n1 int; k text; due1 date; due2 date; st text; st2 text; n2 int; can boolean; t uuid;
 begin
   select u.id into owner from auth.users u where u.email = 'test.caleb.hong@example.com';
+  update email_accounts set send_paused_reason = 'call3 test' where owner_id = owner;   -- start with no usable mailbox (undone with the rest)
   insert into dial_lists (name, created_by, dial_type, status) values ('CALL3_T', owner, 'seller', 'current') returning id into lst;
   insert into dials (list_id, created_by, company_name, mobile_phone, contact_status) values (lst, owner, 'CALL3_A', '+15555550101', 'uncontacted') returning id into d1;
   insert into dials (list_id, created_by, company_name, mobile_phone, email, contact_status) values (lst, owner, 'CALL3_B', '+15555550102', 'mike@call3brewingco.com', 'uncontacted') returning id into d2;

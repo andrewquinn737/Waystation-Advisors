@@ -133,7 +133,9 @@ async function loadAccounts() {
   mailboxGroups = buildGroups(accounts, { isAdmin });
 }
 
+let unreadAsked = false;
 async function refreshUnread() {
+  unreadAsked = true;
   if (!canManageMail) return;
   unreadByAccount = await loadUnreadCounts(accounts.map((a) => a.id));
   // The count is for mailboxes this person owns (not read-only copies of other people's).
@@ -224,7 +226,7 @@ function runSync() {
       });
       if (error) throw error;
       if (data?.error) throw new Error(data.error);
-      return { ok: true };
+      return { ok: true, results: data?.results };
     } catch (e) {
       return { ok: false, error: e };
     } finally {
@@ -238,9 +240,20 @@ function runSync() {
 // Only refreshes what's on screen if it's safe to: the list view, and not
 // mid-Select — re-rendering under someone's selection (or an open thread they
 // might be reading) would yank it away for no reason.
-function refreshAfterSync() {
-  if (detailThreadId || threadListSelectMode || folderView !== "received") return;
-  loadThreadList();
+async function refreshAfterSync(results) {
+  const busy = () => detailThreadId || threadListSelectMode || folderView !== "received";
+  if (busy() || await nothingNew(results)) return;
+  if (!busy()) loadThreadList();
+}
+
+// True only when the check brought in no mail AND the newest stored email is already on screen, so the list needn't load a second time.
+async function nothingNew(results) {
+  if (!listState?.msgs?.size || (results || []).some((r) => r?.inserted)) return false;
+  const ids = selectedMailboxIds(accounts, true);
+  let q = supabase.from("email_messages").select("id").eq("is_system", false).in("account_id", ids).order("sent_at", { ascending: false }).limit(1);
+  if (canManageMail) q = q.eq("direction", "inbound");
+  const { data, error } = await q;
+  return !error && !!data?.length && !!listState?.msgs?.has(data[0].id);
 }
 
 els.menuSyncNowBtn.addEventListener("click", async () => {
@@ -1291,7 +1304,7 @@ setupInboxUi();
 updateTitle();
 updateMailNote();
 await loadThreadList();
-refreshUnread().catch(() => {});
+if (!unreadAsked) refreshUnread().catch(() => {}); // the list already asks for this unless it was empty or failed
 
 // Auto-sync on opening the Messages tab (team leads/admins only — an intern
 // has no mailboxes of their own, and email-sync rejects them anyway). Runs
@@ -1304,7 +1317,7 @@ let leavingPage = false;
 addEventListener("pagehide", () => { leavingPage = true; });
 if (canManageMail && accounts.length) {
   runSync().then((result) => {
-    if (result.ok) refreshAfterSync();
+    if (result.ok) refreshAfterSync(result.results).catch(() => loadThreadList());
     else if (!leavingPage && !/abort|failed to fetch|load failed|networkerror/i.test(String(result.error?.message || result.error))) console.error("Auto-sync failed", result.error);
   });
 }

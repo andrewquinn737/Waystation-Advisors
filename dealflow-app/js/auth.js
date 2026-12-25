@@ -1,4 +1,5 @@
 import { findTeamLead } from "./teamScope.js";
+import { remember, forgetAll } from "./shortCache.js";
 import { initCallbackBanners } from "./callbackBanners.js";
 import { supabase } from "./supabaseClient.js";
 import { setOwnEmail, setOwnRole, setTeamLeadMailbox, setOwnHasMailbox } from "./contactIcons.js";
@@ -212,12 +213,14 @@ export async function requireSession() {
   if (resolvedProfile.role === "intern" && resolvedProfile.team_id && !offlineMode) {
     try {
       // Capped at 4 s: this only picks what the Email icon does, so a slow database must not hold up the first render.
-      const teamLead = await withTimeout(findTeamLead(resolvedProfile.team_id, "id, email"), 4000);
-      if (teamLead) {
+      const mailbox = await remember(`leadbox_${resolvedProfile.id}_${resolvedProfile.team_id}`, async () => {
+        const teamLead = await withTimeout(findTeamLead(resolvedProfile.team_id, "id, email"), 4000);
+        if (!teamLead) return null;
         const { data: mailboxes } = await withTimeout(supabase.from("email_accounts").select("id, email_address").eq("owner_id", teamLead.id), 4000);
         const primary = (mailboxes || []).find((m) => m.email_address?.toLowerCase() === (teamLead.email || "").toLowerCase()) || (mailboxes || [])[0];
-        if (primary) setTeamLeadMailbox({ accountId: primary.id, email: primary.email_address });
-      }
+        return primary ? { accountId: primary.id, email: primary.email_address } : null;
+      });
+      if (mailbox) setTeamLeadMailbox(mailbox);
     } catch (e) {
       console.error("Could not resolve team lead mailbox", e);
     }
@@ -227,8 +230,8 @@ export async function requireSession() {
   // mailboxes (Profile -> Edit) — tell the Email icon so it can say so.
   if ((resolvedProfile.role === "team_lead" || resolvedProfile.role === "admin") && !offlineMode) {
     try {
-      const { data: own } = await withTimeout(supabase.from("email_accounts").select("id").eq("owner_id", resolvedProfile.id).limit(1), 4000);
-      setOwnHasMailbox(!!(own && own.length));
+      const own = await withTimeout(ownMailboxIds(resolvedProfile.id), 4000);
+      setOwnHasMailbox(own.length > 0);
     } catch (e) {
       console.error("Could not check connected mailboxes", e);
     }
@@ -262,6 +265,7 @@ export async function requireSession() {
 // Used by the desktop top bar's Sign out button, and (imported directly)
 // by profile.js for the mobile Sign out button under Teams.
 export async function signOut() {
+  forgetAll();
   await supabase.auth.signOut();
   window.location.href = "login.html";
 }
@@ -342,11 +346,17 @@ function setInboxBadge(n) {
     else { delete a.dataset.unread; a.removeAttribute("aria-label"); }
   });
 }
+function ownMailboxIds(profileId) {
+  return remember(`ownbox_${profileId}`, async () => {
+    const { data } = await supabase.from("email_accounts").select("id").eq("owner_id", profileId);
+    return (data || []).map((a) => a.id);
+  });
+}
 async function watchInboxBadge(profile) {
   window.addEventListener("inbox-unread", (e) => setInboxBadge(Number(e.detail) || 0));
+  if (/\/messages(\.html)?$/.test(location.pathname)) return; // the Inbox page counts its own unread mail and sends it here
   try {
-    const { data: acc } = await supabase.from("email_accounts").select("id").eq("owner_id", profile.id);
-    const ids = (acc || []).map((a) => a.id);
+    const ids = await ownMailboxIds(profile.id);
     if (!ids.length) return;
     const { count } = await supabase.from("email_messages").select("id", { count: "exact", head: true })
       .eq("direction", "inbound").eq("is_read", false).eq("is_system", false).in("account_id", ids);
