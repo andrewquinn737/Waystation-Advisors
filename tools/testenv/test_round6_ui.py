@@ -21,6 +21,8 @@ def browser(check):
         b = pw.chromium.launch(channel="chrome", headless=True)
         print("-- Calls gear menu per role (same items and order as Clients)")
         full = ["dealSideToggleBtn", "menuAccountsVisibleBtn", "menuNotificationsBtn", "menuAdvancedBtn"]
+        # a cut-off run can leave the admin test account switched off: always start this check from On
+        q(f"update profiles set notifications_enabled = true where id = '{uid(br.creds(br.USERS['admin'])[0])}' and notifications_enabled is false")
         for role in ("admin", "lead"):
             c, p, _ = ctx_for(b, role); g = gear(p)
             check(f"Calls gear for {role}: Sellers/Buyers, Accounts visible, Notifications, Advanced in that order", g == full, g)
