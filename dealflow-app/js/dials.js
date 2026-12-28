@@ -2516,8 +2516,9 @@ async function loadDials() {
   // this one loads — replaced by the real render (or an empty-state
   // message, or the offline-cache fallback below) as soon as it resolves.
   els.dialsTableWrap.innerHTML = home && sheetMode() ? skeletonSheetHtml() : skeletonListHtml({ columnWidths: DIALS_SKELETON_COLUMN_WIDTHS });
-  const cacheKey = "dials_" + currentListId;
-  const { data, error } = await supabase.from("dials").select("*").eq("list_id", currentListId);
+  const listId = currentListId, cacheKey = "dials_" + listId;
+  const { data, error } = await supabase.from("dials").select("*").eq("list_id", listId);
+  if (listId !== currentListId) return; // another list was opened while this one loaded: its own load fills the page
   if (error) {
     if (!isNetworkError(error)) { dials = []; dialsLoadFailed = true; renderDialsTable(); return; } // a retry state, never "all caught up"
     const cached = cacheGet(cacheKey);

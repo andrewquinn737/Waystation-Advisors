@@ -287,7 +287,7 @@ def round3(b):
         # -- Reports default: a team lead sees the team, an admin sees everyone (not an empty table)
         for role in ("lead", "admin"):
             ctx = b.new_context(viewport={"width": 1280, "height": 900}); errs = []; p = new_page(ctx, errs); login(p, role)
-            p.goto(BASE + "profile.html"); p.wait_for_timeout(2500)
+            p.goto(BASE + "profile.html"); p.wait_for_selector("#reportsBtn", state="visible", timeout=30000); p.wait_for_timeout(500)
             p.evaluate("document.getElementById('reportsBtn').click()"); p.wait_for_selector("#reportsTableWrap table", timeout=20000); p.wait_for_timeout(1500)
             rows = p.locator("#reportsTableWrap tbody tr").count(); t = p.inner_text("#reportsTableWrap")
             check(f"Reports ({role}): opens on the team / everyone (more than the totals row), not an empty table", rows >= 3 and "No accounts selected" not in t, (rows, t[:120]))
