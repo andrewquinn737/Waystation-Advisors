@@ -297,7 +297,8 @@ def round3(b):
         ctx = b.new_context(viewport={"width": 1280, "height": 900}); errs = []; p = new_page(ctx, errs); login(p, "admin")
         p.goto(BASE + "admin.html#suppression"); p.wait_for_selector("#supAdd", timeout=15000); p.wait_for_timeout(1500)
         addr = f"r3-ui-{__import__('uuid').uuid4().hex[:6]}@testr3.example"
-        p.fill("#supText", addr + "\nr3-ui.hardtest.org"); p.fill("#supReason", "asked by phone (test)"); p.click("#supAdd"); p.wait_for_selector("[data-y]", timeout=5000); p.click("[data-y]"); p.wait_for_timeout(1500)   # round 4: a whole company asks first
+        p.fill("#supText", addr + "\nr3-ui.hardtest.org"); p.fill("#supReason", "asked by phone (test)"); p.click("#supAdd"); p.wait_for_selector("[data-y]", timeout=5000); p.click("[data-y]")   # round 4: a whole company asks first
+        until(p, lambda: addr in p.inner_text("#supList"), "address listed")
         check("Admin > Do not email: adding an address and a domain works and shows reason + date", addr in p.inner_text("#supList") and "asked by phone" in p.inner_text("#supList") and re.search(r"[A-Z][a-z]{2} \d+, 20\d\d", p.inner_text("#supList")), p.inner_text("#supMsg"))
         p.fill("#supSearch", addr); until(p, lambda: p.locator(".sup-row").count() == 1, "search")
         check("Admin > Do not email: search narrows the list", p.locator(".sup-row").count() == 1)
@@ -429,7 +430,7 @@ def round4(b):
         ctx = b.new_context(viewport={"width": 1280, "height": 900}); errs = []; p = new_page(ctx, errs); login(p, "admin")
         p.goto(BASE + "admin.html"); p.wait_for_timeout(1500)
         p.click("text=Do not email"); p.wait_for_selector("#supText", timeout=8000)
-        p.fill("#supText", "gmail.com"); p.click("#supAdd"); p.wait_for_timeout(1500)
+        p.fill("#supText", "gmail.com"); p.click("#supAdd"); until(p, lambda: "free-mail" in p.inner_text("#supMsg"), "free-mail domain")
         txt = p.inner_text("#supMsg")
         check("Do not email: a bare free-mail domain is refused with a clear message", "free-mail" in txt and "individual addresses" in txt and sb.test_sql("select is_suppressed('x@gmail.com') f")[0]["f"] is False, txt)
         p.fill("#supText", "foo.bar"); p.click("#supAdd"); until(p, lambda: "not recognised" in p.inner_text("#supMsg"), "made-up domain")
