@@ -17,7 +17,8 @@ const RUN_BUDGET_MS = 50_000; // stop claiming new mailboxes after this
 const SOFT_ACCOUNT_MS = 20_000; // stop reading a busy mailbox and save progress
 const HARD_ACCOUNT_MS = 35_000; // give up on a mailbox that stopped answering
 const LEASE_SECONDS = 60; // must outlast HARD_ACCOUNT_MS
-const CRON_FRESH_SECONDS = 90; // background: leave a mailbox read this recently alone
+const CRON_FRESH_SECONDS = 25; // background, owner on the site now: leave a mailbox read this recently alone
+const CRON_IDLE_SECONDS = 300; // background, owner not on the site
 const USER_FRESH_SECONDS = 20; // same, when a person opens Messages or taps Sync now
 // Kept small deliberately — a single invocation has a real memory/CPU
 // budget (a 200-message-per-account backfill across several accounts hit
@@ -371,6 +372,7 @@ Deno.serve(async (req: Request) => {
         // Grows with the run's age, so a mailbox read in this run is never due again before the run ends.
         p_fresh_seconds: body.account_id ? 5 : (fromCron ? CRON_FRESH_SECONDS : USER_FRESH_SECONDS) + Math.ceil((Date.now() - startedAt) / 1000),
         p_lease_seconds: LEASE_SECONDS,
+        p_idle_seconds: fromCron ? CRON_IDLE_SECONDS : 0,
       });
       if (error) { claimError = error.message; return; }
       const account = (data as Record<string, any>[] | null)?.[0];

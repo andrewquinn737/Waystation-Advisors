@@ -1,5 +1,6 @@
 import { findTeamLead } from "./teamScope.js";
 import { remember, forgetAll } from "./shortCache.js";
+import { startPresence } from "./presence.js";
 import { initCallbackBanners } from "./callbackBanners.js";
 import { supabase } from "./supabaseClient.js";
 import { setOwnEmail, setOwnRole, setTeamLeadMailbox, setOwnHasMailbox } from "./contactIcons.js";
@@ -311,6 +312,7 @@ export function renderNav(profile) {
   const mount = document.getElementById("topnav");
   if (!mount) return;
   ensureSimpleCss();
+  startPresence();
   const role = profile.role;
   document.body.classList.add("role-" + (role === "admin" || role === "team_lead" ? role : "intern"));
 

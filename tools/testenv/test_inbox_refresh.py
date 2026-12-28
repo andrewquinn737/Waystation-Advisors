@@ -1,7 +1,7 @@
 """Inbox page (TEST, real Chrome): after the automatic check the list loads a second time only when there is something new.
 The inbox check itself is faked in the browser, so no mail server is contacted. Adds one stored email to a fixture mailbox and removes it.
 Run: python3 test_inbox_refresh.py"""
-import json, uuid
+import json, time, uuid
 from playwright.sync_api import sync_playwright
 import browser_regress as br
 from test_sequences import q, uid
@@ -29,6 +29,16 @@ try:
         n, u, t = visit(p, 0); ok("nothing new: the list loads once", n == 1 and TAG + " first" in t, n); ok("unread count asked once", u == 1, u)
         n, u, t = visit(p, 1); ok("check brought mail in: the list loads again", n == 2, n)
         n, u, t = visit(p, 0, lambda: add(TAG + " second")); ok("mail stored by the background job meanwhile still shows", n == 2 and TAG + " second" in t, n)
+        # Left open and untouched: mail the background check stores shows up by itself, once; and the page has said someone is here.
+        lists = []; p.on("request", lambda r: lists.append(r.url) if "/email_messages?" in r.url and "thread_id" in r.url and "limit=100" in r.url else None)
+        p.route("**/functions/v1/email-sync", lambda r: r.fulfill(status=200, headers={"access-control-allow-origin": "*", "access-control-allow-headers": "*"}, content_type="application/json", body='{"ok":true,"results":[]}'))
+        q(f"delete from user_presence where user_id='{ME}'"); p.evaluate("localStorage.removeItem('ws_presence_at')")
+        p.goto(br.BASE + "messages.html"); p.wait_for_timeout(6000); before = len(lists)
+        ok("opening a page marks the person as here", q(f"select count(*) n from user_presence where user_id='{ME}' and last_active_at > now() - interval '1 minute'")[0]["n"] == 1)
+        add(TAG + " arrived"); t0 = time.time()
+        while time.time() - t0 < 45 and TAG + " arrived" not in p.inner_text("body"): p.wait_for_timeout(500)
+        ok("new mail shows without touching the page", TAG + " arrived" in p.inner_text("body"), f"{time.time() - t0:.0f}s"); p.wait_for_timeout(32000)
+        ok("and the list reloaded once for it", len(lists) - before == 1, len(lists) - before); p.unroute("**/functions/v1/email-sync")
         # The Inbox page doesn't use the mailbox lookup itself, so look at two other pages: the first asks, the second must not.
         asked = []; p.on("request", lambda r: asked.append(r.url) if "/email_accounts?select=id&owner_id" in r.url else None)
         p.goto(br.BASE + "clients.html"); p.wait_for_timeout(4000); first = len(asked)

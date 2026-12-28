@@ -18,6 +18,7 @@
 //     lead's mailbox instead — see js/quickSend.js — this page never
 //     enters into that flow at all.)
 
+import { isPresent } from "./presence.js";
 import { supabase } from "./supabaseClient.js";
 import { showConnectEmailNotice } from "./notice.js";
 import { findPriorOutbound, isReplySubject, stripReplyPrefix } from "./followUp.js";
@@ -240,20 +241,36 @@ function runSync() {
 // Only refreshes what's on screen if it's safe to: the list view, and not
 // mid-Select — re-rendering under someone's selection (or an open thread they
 // might be reading) would yank it away for no reason.
+const listBusy = () => detailThreadId || threadListSelectMode || folderView !== "received";
 async function refreshAfterSync(results) {
-  const busy = () => detailThreadId || threadListSelectMode || folderView !== "received";
-  if (busy() || await nothingNew(results)) return;
-  if (!busy()) loadThreadList();
+  if (listBusy() || await nothingNew(results)) return;
+  if (!listBusy()) loadThreadList();
+}
+
+// The newest stored email in the mailboxes being shown: its id, null when there is none, undefined when the lookup failed.
+async function newestEmailId() {
+  const ids = selectedMailboxIds(accounts, true);
+  let q = supabase.from("email_messages").select("id").eq("is_system", false).in("account_id", ids).order("sent_at", { ascending: false }).limit(1);
+  if (canManageMail) q = q.eq("direction", "inbound");
+  const { data, error } = await q;
+  return error ? undefined : (data?.[0]?.id ?? null);
 }
 
 // True only when the check brought in no mail AND the newest stored email is already on screen, so the list needn't load a second time.
 async function nothingNew(results) {
   if (!listState?.msgs?.size || (results || []).some((r) => r?.inserted)) return false;
-  const ids = selectedMailboxIds(accounts, true);
-  let q = supabase.from("email_messages").select("id").eq("is_system", false).in("account_id", ids).order("sent_at", { ascending: false }).limit(1);
-  if (canManageMail) q = q.eq("direction", "inbound");
-  const { data, error } = await q;
-  return !error && !!data?.length && !!listState?.msgs?.has(data[0].id);
+  const id = await newestEmailId();
+  return !!id && !!listState?.msgs?.has(id);
+}
+
+// For the 30-second look while the page is open: reloads the list once per new email, never over and over for one a filter hides.
+let newestSeen = null;
+async function showStoredMail() {
+  if (listBusy()) return;
+  const id = await newestEmailId();
+  if (!id || id === newestSeen || listBusy()) return;
+  newestSeen = id;
+  if (!listState?.msgs?.has(id)) loadThreadList();
 }
 
 els.menuSyncNowBtn.addEventListener("click", async () => {
@@ -1311,7 +1328,7 @@ if (!unreadAsked) refreshUnread().catch(() => {}); // the list already asks for 
 // in the background after the list has already rendered from what's stored,
 // so the page is usable immediately; the spinner by the title shows it's
 // working, and the list refreshes itself when it finishes. A failure here is
-// deliberately quiet (the 2-minute background sync keeps running regardless,
+// deliberately quiet (the background check keeps running regardless,
 // and a manual "Sync now" still reports errors).
 let leavingPage = false;
 addEventListener("pagehide", () => { leavingPage = true; });
@@ -1320,6 +1337,12 @@ if (canManageMail && accounts.length) {
     if (result.ok) refreshAfterSync(result.results).catch(() => loadThreadList());
     else if (!leavingPage && !/abort|failed to fetch|load failed|networkerror/i.test(String(result.error?.message || result.error))) console.error("Auto-sync failed", result.error);
   });
+}
+
+// While someone is on this page, look every 30 seconds for mail the background check has stored and show it (one small lookup;
+// the list only reloads when there is something new).
+if (accounts.length) {
+  setInterval(() => { if (isPresent() && !syncInFlight) showStoredMail().catch(() => {}); }, 30000);
 }
 
 // Deep link from the Clients/Dials email quick-action icon (team lead/admin
