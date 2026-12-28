@@ -6,6 +6,16 @@ import sb
 from playwright.sync_api import sync_playwright
 from browser_regress import BASE, login, new_page, USERS, creds
 creds_for = lambda role: creds(USERS[role])
+
+def until(p, ok, label, secs=20):
+    """Wait for a page state instead of a fixed pause (the TEST server is slow at times). The check after it still decides pass or fail."""
+    import time; t = time.time()
+    while time.time() - t < secs:
+        try:
+            if ok(): break
+        except Exception: pass
+        p.wait_for_timeout(100)
+    print(f"   ({label}: {time.time() - t:.1f}s)")
 results = []
 def pick(p, status):
     """choose an outcome the way the live card does: the status pill, then the option"""
@@ -119,7 +129,7 @@ def round2(b):
         sc = p.locator("#dialsScopeSlot [data-scope]")   # since 2026-12-07 the note is a warning icon with the count, in the page header
         check("Calls: the header warns that follow-ups are due on other tabs, with the count", sc.count() == 1 and "due on your other tabs" in (sc.get_attribute("aria-label") or "") and sc.inner_text().strip().isdigit(), sc.count())
         p.click("[data-scope]"); wait_text("TEST-R2 Co B1")
-        check("Calls: 'Show all lists' adds the other tabs' follow-ups", "TEST-R2 Co B1" in p.inner_text("#dialsTableWrap"))
+        check("Calls: 'Show all lists' adds the other tabs' follow-ups", "TEST-R2 Co B1" in p.inner_text("#dialsTableWrap"), p.inner_text("#dialsTableWrap")[:400])
         # -- Show N more has no '(N left)'
         check("Calls: no 'N left' wording on Show more", "left)" not in p.inner_text("#dialsTableWrap"))
         # -- load failure: retry state, never 'all caught up'
@@ -252,7 +262,7 @@ def round3(b):
         pick(p, 'intro_call_scheduled'); p.wait_for_timeout(1200)
         row = sb.test_sql(f"select contact_status, (select count(*) from clients where source_dial_id='{d['A0']}') c from dials where id='{d['A0']}'")[0]
         check("Calls: 'Intro call booked' on a dial with no industry asks first (Fill in now) and changes nothing", p.is_visible("#requiredPopup") and p.is_visible("#requiredPopupFill") and row["contact_status"] != "intro_call_scheduled" and row["c"] == 0, row)
-        p.click("#requiredPopupFill"); p.wait_for_timeout(600)
+        p.click("#requiredPopupFill"); until(p, lambda: p.is_visible("#dialSaveBtn"), "fill in now")
         check("Calls: 'Fill in now' opens the edit form", p.is_visible("#dialSaveBtn"))
         p.click("#dialCancelBtn"); p.wait_for_timeout(500)
         # -- intro: closing the first chooser puts the dial back and removes the placeholder client
@@ -289,7 +299,7 @@ def round3(b):
         addr = f"r3-ui-{__import__('uuid').uuid4().hex[:6]}@testr3.example"
         p.fill("#supText", addr + "\nr3-ui.hardtest.org"); p.fill("#supReason", "asked by phone (test)"); p.click("#supAdd"); p.wait_for_selector("[data-y]", timeout=5000); p.click("[data-y]"); p.wait_for_timeout(1500)   # round 4: a whole company asks first
         check("Admin > Do not email: adding an address and a domain works and shows reason + date", addr in p.inner_text("#supList") and "asked by phone" in p.inner_text("#supList") and re.search(r"[A-Z][a-z]{2} \d+, 20\d\d", p.inner_text("#supList")), p.inner_text("#supMsg"))
-        p.fill("#supSearch", addr); p.wait_for_timeout(900)
+        p.fill("#supSearch", addr); until(p, lambda: p.locator(".sup-row").count() == 1, "search")
         check("Admin > Do not email: search narrows the list", p.locator(".sup-row").count() == 1)
         p.click(".sup-row .btn"); p.wait_for_selector("[data-y]", timeout=5000); p.click("[data-y]"); p.wait_for_timeout(1200)
         check("Admin > Do not email: remove (with a confirm) takes it off", sb.test_sql(f"select count(*) n from suppressed_emails where email='{addr}'")[0]["n"] == 0)
@@ -422,11 +432,11 @@ def round4(b):
         p.fill("#supText", "gmail.com"); p.click("#supAdd"); p.wait_for_timeout(1500)
         txt = p.inner_text("#supMsg")
         check("Do not email: a bare free-mail domain is refused with a clear message", "free-mail" in txt and "individual addresses" in txt and sb.test_sql("select is_suppressed('x@gmail.com') f")[0]["f"] is False, txt)
-        p.fill("#supText", "foo.bar"); p.click("#supAdd"); p.wait_for_timeout(1500)
+        p.fill("#supText", "foo.bar"); p.click("#supAdd"); until(p, lambda: "not recognised" in p.inner_text("#supMsg"), "made-up domain")
         check("Do not email: a made-up domain is not accepted", "not recognised" in p.inner_text("#supMsg"), p.inner_text("#supMsg"))
         cdom = "r4confirm.hardtest.org"
         sb.test_sql(f"update dials set email='r4co@{cdom}', sequence='email5', seq_state='awaiting_copy' where id='{d_ut}'")
-        p.fill("#supText", cdom); p.fill("#supReason", "TEST-R4"); p.click("#supAdd"); p.wait_for_timeout(1200)
+        p.fill("#supText", cdom); p.fill("#supReason", "TEST-R4"); p.click("#supAdd"); until(p, lambda: "Block whole companies?" in p.inner_text("body"), "company domain")
         shown = "Block whole companies?" in p.inner_text("body") and "1 lead will move to backup" in p.inner_text("body")
         check("Do not email: a company domain asks first and says how many leads move", shown, p.inner_text("body")[:200])
         p.click("[data-n]"); p.wait_for_timeout(500)
@@ -459,7 +469,7 @@ def run():
                 errs.clear(); p.goto(BASE + pg + ".html"); p.wait_for_timeout(2500)
                 bad = [e for e in errs if not any(n in e for n in NOISE)]
                 check(f"{role}: {pg}.html loads with no errors", not bad, bad[:3])
-            p.goto(BASE + "dials.html"); p.wait_for_timeout(1500)
+            p.goto(BASE + "dials.html"); until(p, lambda: len(p.query_selector_all(".topnav-bar .links a")) >= len(NAV[role]), "nav tabs")
             check(f"{role}: nav tabs", p.eval_on_selector_all(".topnav-bar .links a", "a=>a.map(x=>x.textContent)") == NAV[role])
             check(f"{role}: Calls gear (Advanced settings) is reachable", p.is_visible("#pageSettingsBtn"))
             if role == "intern":
